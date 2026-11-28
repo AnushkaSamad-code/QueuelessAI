@@ -3603,6 +3603,14 @@ button:disabled {
   background: var(--surface-hover);
 }
 
+.configuration-row-static {
+  cursor: default;
+}
+
+.configuration-row-static:hover {
+  background: transparent;
+}
+
 .configuration-row > span:first-child {
   display: grid;
   gap: 2px;
@@ -3876,6 +3884,15 @@ button:disabled {
   background: var(--surface-soft);
 }
 
+.legend-unvisited {
+  background: var(--surface-raised);
+}
+
+.legend-current {
+  border: 2px solid var(--text) !important;
+  background: var(--surface-raised);
+}
+
 .legend-explored {
   background: var(--graph-explored);
 }
@@ -3953,6 +3970,12 @@ button:disabled {
 
 .route-edge-current line {
   stroke: var(--text);
+  stroke-width: 3;
+}
+
+.route-edge-traversed line {
+  stroke: var(--graph-frontier-line);
+  stroke-width: 2.5;
 }
 
 .route-node rect {
@@ -3987,14 +4010,20 @@ button:disabled {
 
 .route-node-label {
   fill: var(--text);
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 600;
 }
 
 .route-node-hint {
   fill: var(--text-muted);
-  font-size: 7px;
+  font-size: 8px;
   letter-spacing: 0.08em;
+}
+
+.route-node-costs {
+  fill: var(--text-secondary);
+  font-size: 8px;
+  font-variant-numeric: tabular-nums;
 }
 
 .route-trace-status {
@@ -4294,6 +4323,10 @@ button:disabled {
   padding: 20px;
 }
 
+.customer-profile-workspace {
+  margin: 0 auto 20px;
+}
+
 .profile-details {
   display: grid;
   gap: 10px;
@@ -4363,6 +4396,25 @@ button:disabled {
 
 .graph-action-spacer {
   flex: 1 1 10px;
+}
+
+.graph-speed-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: 9px;
+}
+
+.graph-speed-control input {
+  width: 76px;
+  accent-color: var(--focus);
+}
+
+.graph-speed-control small {
+  min-width: 47px;
+  font-size: 8px;
+  font-variant-numeric: tabular-nums;
 }
 
 .graph-loading-overlay {

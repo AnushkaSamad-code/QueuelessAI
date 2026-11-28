@@ -111,7 +111,7 @@ def test_heuristic_targets_selected_stage_and_is_zero_at_goal() -> None:
         "Registration",
         DEFAULT_STAGE_DURATIONS,
         SERVICE_ROUTE_STAGES[-1],
-    ) == sum(DEFAULT_STAGE_DURATIONS.values())
+    ) == 24.0
 
 
 def test_data_structure_playground_executes_manual_operations() -> None:
@@ -200,6 +200,55 @@ def isolated_api(isolated_database: Any) -> Iterator[tuple[Any, Any, dict[str, s
         yield client, api, headers
 
 
+def _create_exclusive_service_and_counter(
+    client: Any,
+    api: Any,
+    headers: dict[str, str],
+    suffix: str,
+) -> tuple[str, str]:
+    service_id = f"SVC-{suffix}"
+    counter_id = f"TEST-{suffix}"
+    created_service = client.post(
+        "/api/services",
+        headers=headers,
+        json={
+            "service_id": service_id,
+            "name": f"{suffix.title()} Test Service",
+            "category": "Test",
+            "estimated_durations_min": {
+                "Registration": 2,
+                "Sample Collection": 3,
+                "Report Collection": 1,
+            },
+        },
+    )
+    assert created_service.status_code == 200
+
+    for existing_counter_id, supported in list(
+        api.runtime.counter_supported_services.items()
+    ):
+        if service_id not in supported:
+            continue
+        response = client.put(
+            f"/api/counters/{existing_counter_id}",
+            headers=headers,
+            json={"supported_services": [item for item in supported if item != service_id]},
+        )
+        assert response.status_code == 200
+
+    created_counter = client.post(
+        "/api/counters",
+        headers=headers,
+        json={
+            "counter_id": counter_id,
+            "name": f"{suffix.title()} Test Counter",
+            "supported_services": [service_id],
+        },
+    )
+    assert created_counter.status_code == 200
+    return service_id, counter_id
+
+
 def test_booking_policy_and_completed_token_response(
     isolated_api: tuple[Any, Any, dict[str, str]],
 ) -> None:
@@ -209,15 +258,25 @@ def test_booking_policy_and_completed_token_response(
 
     for unsupported in (
         {**payload, "priority_level": "PRIORITY"},
+        {**payload, "priority_level": "APPOINTMENT"},
         {**payload, "arrival_offset_min": 120},
+        {**payload, "appointment_id": "UNVERIFIED"},
+        {**payload, "appointment_verified": True},
     ):
         assert client.post("/api/tokens/book", json=unsupported).status_code == 422
+    assert all(
+        token["priority_level"] != "APPOINTMENT"
+        for token in api.runtime.array.traverse()
+    )
+    assert api.runtime._normalized_priority_level("APPOINTMENT") == "STANDARD"
+    assert api.runtime._base_priority("APPOINTMENT") == api.runtime._base_priority("STANDARD")
 
     booked = client.post("/api/tokens/book", json=payload)
     assert booked.status_code == 200
     token = booked.json()["token"]
     assert token["priority_level"] == "STANDARD"
     assert token["eta_min"] == booked.json()["recommendation"]["estimated_wait_min"]
+    assert booked.json()["recommendation"]["strategy"] == "minimum_projected_finish_time"
 
     counter_id = token["counter_id"]
     for _ in range(20):
@@ -343,31 +402,139 @@ def test_service_and_counter_names_are_unique(
         assert duplicate_counter_update.status_code == 409
 
 
+def test_staff_can_view_but_not_manage_services_or_counters(
+    isolated_api: tuple[Any, Any, dict[str, str]],
+) -> None:
+    client, api, _admin_headers = isolated_api
+    staff_login = client.post(
+        "/api/auth/login",
+        json={"email": "staff@queueless.ai", "password": "staff123"},
+    )
+    assert staff_login.status_code == 200
+    staff_headers = {
+        "Authorization": f"Bearer {staff_login.json()['access_token']}"
+    }
+
+    service_id = next(iter(api.runtime.services))
+    counter_id = next(iter(api.runtime.counter_lists))
+    assert client.get("/api/services", headers=staff_headers).status_code == 200
+    assert client.get("/api/counters", headers=staff_headers).status_code == 200
+    assert client.get("/api/state", headers=staff_headers).status_code == 200
+    assert client.post(
+        "/api/services",
+        headers=staff_headers,
+        json={
+            "service_id": "SVC-STAFF-DENIED",
+            "name": "Staff Restricted Service",
+            "category": "Test",
+            "estimated_durations_min": {
+                "Registration": 2,
+                "Sample Collection": 3,
+                "Report Collection": 1,
+            },
+        },
+    ).status_code == 403
+    assert client.put(
+        f"/api/services/{service_id}",
+        headers=staff_headers,
+        json={"name": "Staff Edit Denied"},
+    ).status_code == 403
+    assert client.post(
+        "/api/counters",
+        headers=staff_headers,
+        json={"counter_id": "STAFF-DENIED", "name": "Staff Restricted Counter"},
+    ).status_code == 403
+    assert client.put(
+        f"/api/counters/{counter_id}",
+        headers=staff_headers,
+        json={"name": "Staff Edit Denied"},
+    ).status_code == 403
+
+
+def test_ai_compare_returns_trace_costs_and_requested_goal(
+    isolated_api: tuple[Any, Any, dict[str, str]],
+) -> None:
+    client, api, headers = isolated_api
+    response = client.post(
+        "/api/ai/compare",
+        headers=headers,
+        json={
+            "service_id": next(iter(api.runtime.services)),
+            "start_state": "Report Collection",
+            "goal_state": "Registration",
+        },
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["problem_formulation"]["initial_state"] == "Report Collection"
+    assert result["problem_formulation"]["goal_state"] == "Registration"
+    assert result["problem_formulation"]["goal_test"] == "Current state equals Registration"
+    for algorithm in ("BFS", "UCS", "A*"):
+        search = result["results"][algorithm]
+        assert search["optimal_path"] == []
+        assert search["total_cost"] is None
+        assert search["trace_steps"][0]["current_node"] == "Report Collection"
+        assert "traversed_edges" in search["trace_steps"][0]
+    astar_step = result["results"]["A*"]["trace_steps"][0]
+    assert astar_step["g_cost"] == 0
+    assert astar_step["h_cost"] == 0
+    assert astar_step["f_cost"] == 0
+    assert astar_step["frontier_costs"][0]["node"] == "Service Completed"
+
+
+def test_ai_compare_exposes_alternative_workflow_paths_and_weights(
+    isolated_api: tuple[Any, Any, dict[str, str]],
+) -> None:
+    client, api, headers = isolated_api
+    response = client.post(
+        "/api/ai/compare",
+        headers=headers,
+        json={
+            "service_id": next(iter(api.runtime.services)),
+            "start_state": "Registration",
+            "goal_state": "Service Completed",
+        },
+    )
+    assert response.status_code == 200
+    result = response.json()
+    graph = result["graph"]
+    node_ids = {node["id"] for node in graph["nodes"]}
+    assert {"Manual Bench Analysis", "Analyzer Intake", "Automated Analysis"} <= node_ids
+    assert graph["width"] > 900
+    assert graph["height"] > 250
+
+    bfs = result["results"]["BFS"]
+    ucs = result["results"]["UCS"]
+    astar = result["results"]["A*"]
+    assert bfs["optimal_path"][2] == "Manual Bench Analysis"
+    assert bfs["total_cost"] == 29.0
+    assert ucs["optimal_path"][2] == "Analyzer Intake"
+    assert astar["optimal_path"] == ucs["optimal_path"]
+    assert ucs["total_cost"] == astar["total_cost"] == 24.0
+
+    actions = result["problem_formulation"]["actions"]
+    assert "collect_sample_and_process_manually" in actions
+    assert "prepare_sample_for_analyzer" in actions
+    assert "Manual Bench Analysis" in result["problem_formulation"]["state_space"]
+    for algorithm_result in (bfs, ucs, astar):
+        edge_pairs = {
+            (edge["source"], edge["target"])
+            for step in algorithm_result["trace_steps"]
+            for edge in step["traversed_edges"]
+        }
+        assert set(zip(algorithm_result["optimal_path"], algorithm_result["optimal_path"][1:])) <= edge_pairs
+
+
 def test_counter_lifecycle_rejects_empty_queue_and_duplicate_transitions(
     isolated_api: tuple[Any, Any, dict[str, str]],
 ) -> None:
     client, api, headers = isolated_api
-    service_id = next(iter(api.runtime.services))
-    counter_id = "88"
-    created = client.post(
-        "/api/counters",
-        headers=headers,
-        json={
-            "counter_id": counter_id,
-            "name": "Lifecycle Test Counter",
-            "supported_services": [service_id],
-        },
+    service_id, counter_id = _create_exclusive_service_and_counter(
+        client,
+        api,
+        headers,
+        "LIFECYCLE",
     )
-    assert created.status_code == 200
-    for existing_counter_id in list(api.runtime.counter_lists):
-        if existing_counter_id == counter_id:
-            continue
-        closed = client.put(
-            f"/api/counters/{existing_counter_id}",
-            headers=headers,
-            json={"status": "CLOSED"},
-        )
-        assert closed.status_code == 200
     assert client.post(
         f"/api/counters/{counter_id}/next",
         headers=headers,
@@ -408,3 +575,90 @@ def test_counter_lifecycle_rejects_empty_queue_and_duplicate_transitions(
         f"/api/counters/{counter_id}/complete",
         headers=headers,
     ).status_code == 409
+
+
+def test_counter_configuration_cannot_strand_waiting_tokens(
+    isolated_api: tuple[Any, Any, dict[str, str]],
+) -> None:
+    client, api, headers = isolated_api
+    service_id, counter_id = _create_exclusive_service_and_counter(
+        client,
+        api,
+        headers,
+        "QUEUE-GUARD",
+    )
+    booking = client.post(
+        "/api/tokens/book",
+        json={"customer_name": "Queue Guard Test", "service_id": service_id},
+    )
+    assert booking.status_code == 200
+    assert booking.json()["token"]["counter_id"] == counter_id
+
+    close_response = client.put(
+        f"/api/counters/{counter_id}",
+        headers=headers,
+        json={"status": "CLOSED"},
+    )
+    assert close_response.status_code == 409
+    incompatible_response = client.put(
+        f"/api/counters/{counter_id}",
+        headers=headers,
+        json={"supported_services": []},
+    )
+    assert incompatible_response.status_code == 409
+    assert api.runtime.counter_status[counter_id] == "OPEN"
+    assert api.runtime.counter_lists[counter_id].length == 1
+
+
+def test_counter_configuration_preserves_active_service_compatibility(
+    isolated_api: tuple[Any, Any, dict[str, str]],
+) -> None:
+    client, api, headers = isolated_api
+    service_id, counter_id = _create_exclusive_service_and_counter(
+        client,
+        api,
+        headers,
+        "ACTIVE-GUARD",
+    )
+    booking = client.post(
+        "/api/tokens/book",
+        json={"customer_name": "Active Guard Test", "service_id": service_id},
+    )
+    assert booking.status_code == 200
+    assert client.post(f"/api/counters/{counter_id}/next", headers=headers).status_code == 200
+    assert client.post(f"/api/counters/{counter_id}/start", headers=headers).status_code == 200
+
+    response = client.put(
+        f"/api/counters/{counter_id}",
+        headers=headers,
+        json={"supported_services": []},
+    )
+
+    assert response.status_code == 409
+    assert service_id in api.runtime.counter_supported_services[counter_id]
+
+
+def test_legacy_appointment_priority_is_normalized_without_verification(
+    isolated_api: tuple[Any, Any, dict[str, str]],
+) -> None:
+    _client, api, _headers = isolated_api
+    counter_id = next(iter(api.runtime.counter_lists))
+    legacy_token: dict[str, object] = {
+        "token_id": "LEGACY-APPOINTMENT",
+        "customer_name": "Legacy Sample",
+        "service_id": next(iter(api.runtime.services)),
+        "priority_level": "APPOINTMENT",
+        "status": "S3_WAITING",
+        "counter_id": counter_id,
+        "assigned_path": [],
+        "eta_min": 0.0,
+        "arrival_timestamp": "2026-01-01T10:00:00+00:00",
+        "updated_at": "2026-01-01T10:00:00+00:00",
+        "service_started_at": None,
+        "completed_at": None,
+    }
+
+    api.runtime._hydrate_token(legacy_token)
+
+    assert legacy_token["priority_level"] == "STANDARD"
+    assert api.runtime._base_priority(str(legacy_token["priority_level"])) == 2

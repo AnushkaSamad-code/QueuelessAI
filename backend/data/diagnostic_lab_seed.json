@@ -158,7 +158,7 @@
       "customer_name": "Muhammad Hamza",
       "phone": "+1-202-555-0102",
       "service_id": "SVC-002",
-      "priority_level": "APPOINTMENT",
+      "priority_level": "STANDARD",
       "arrival_offset_min": 3
     },
     {
@@ -182,7 +182,7 @@
       "customer_name": "Fatima Noor",
       "phone": "+1-202-555-0105",
       "service_id": "SVC-005",
-      "priority_level": "APPOINTMENT",
+      "priority_level": "STANDARD",
       "arrival_offset_min": 10
     },
     {
@@ -198,7 +198,7 @@
       "customer_name": "Hira Siddiqui",
       "phone": "+1-202-555-0107",
       "service_id": "SVC-007",
-      "priority_level": "APPOINTMENT",
+      "priority_level": "STANDARD",
       "arrival_offset_min": 16
     },
     {
@@ -214,7 +214,7 @@
       "customer_name": "Mehak Iqbal",
       "phone": "+1-202-555-0109",
       "service_id": "SVC-001",
-      "priority_level": "APPOINTMENT",
+      "priority_level": "STANDARD",
       "arrival_offset_min": 22
     },
     {

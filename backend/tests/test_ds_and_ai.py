@@ -7,8 +7,15 @@ from datetime import datetime, timedelta
 
 from backend.ai.astar import a_star_search
 from backend.ai.bfs import breadth_first_search
-from backend.ai.graph_model import GraphEdge
+from backend.ai.graph_model import (
+    SERVICE_ROUTE_GOAL,
+    SERVICE_ROUTE_START,
+    GraphEdge,
+    build_service_route_graph,
+    minimum_remaining_costs,
+)
 from backend.ai.ucs import uniform_cost_search
+from backend.ds.bst import TokenBST as CanonicalTokenBST
 from backend.ds.custom_array import TokenArray
 from backend.ds.linked_list import ServiceLinkedList
 from backend.ds.priority_queue import ScheduledToken, SchedulingPriorityQueue
@@ -221,6 +228,7 @@ def test_ut_08_token_bst_leaf_one_child_and_two_child_deletion() -> None:
 def test_ut_09_token_bst_traversal_orders() -> None:
     """UT-09: inorder, preorder, and postorder traversal visit in exact order."""
 
+    assert TokenBST is CanonicalTokenBST
     bst = TokenBST[str]()
     bst.insert("Q104", "Q104")
     bst.insert("Q102", "Q102")
@@ -230,6 +238,8 @@ def test_ut_09_token_bst_traversal_orders() -> None:
     bst.insert("Q105", "Q105")
     bst.insert("Q107", "Q107")
 
+    assert bst.root is not None
+    assert bst.root.item == bst.root.payload == "Q104"
     assert list(bst.inorder()) == ["Q101", "Q102", "Q103", "Q104", "Q105", "Q106", "Q107"]
     assert list(bst.preorder()) == ["Q104", "Q102", "Q101", "Q103", "Q106", "Q105", "Q107"]
     assert list(bst.postorder()) == ["Q101", "Q103", "Q102", "Q105", "Q107", "Q106", "Q104"]
@@ -355,3 +365,97 @@ def test_ut_12_astar_matches_ucs_and_heuristic_is_admissible_consistent() -> Non
         assert heuristic <= true_remaining[node]
         for edge in graph[node]:
             assert heuristic <= edge.cost + minimum_remaining_stage_estimate[edge.target]
+
+
+def test_lab_workflow_exposes_shorter_and_lower_cost_routes() -> None:
+    graph = build_service_route_graph()
+    bfs = breadth_first_search(graph, SERVICE_ROUTE_START, SERVICE_ROUTE_GOAL)
+    ucs = uniform_cost_search(graph, SERVICE_ROUTE_START, SERVICE_ROUTE_GOAL)
+    astar = a_star_search(graph, SERVICE_ROUTE_START, SERVICE_ROUTE_GOAL)
+
+    manual_path = [
+        "Registration",
+        "Sample Collection",
+        "Manual Bench Analysis",
+        "Result Validation",
+        "Report Collection",
+        "Service Completed",
+    ]
+    automated_path = [
+        "Registration",
+        "Sample Collection",
+        "Analyzer Intake",
+        "Automated Analysis",
+        "Result Validation",
+        "Report Collection",
+        "Service Completed",
+    ]
+    assert bfs["optimal_path"] == manual_path
+    assert bfs["total_cost"] == 29.0
+    assert ucs["optimal_path"] == astar["optimal_path"] == automated_path
+    assert ucs["total_cost"] == astar["total_cost"] == 24.0
+    assert len(bfs["optimal_path"]) < len(ucs["optimal_path"])
+
+    remaining = minimum_remaining_costs(graph, SERVICE_ROUTE_GOAL)
+    assert remaining[SERVICE_ROUTE_GOAL] == 0.0
+    for node, outgoing in graph.items():
+        for edge in outgoing:
+            assert remaining[node] <= edge.cost + remaining[edge.target]
+
+    for result in (bfs, ucs, astar):
+        path_edges = set(zip(result["optimal_path"], result["optimal_path"][1:]))
+        traced_edges = {
+            (edge["source"], edge["target"])
+            for step in result["trace_steps"]
+            for edge in step["traversed_edges"]
+        }
+        assert path_edges <= traced_edges
+        route_cost = sum(
+            edge.cost
+            for source, target in zip(result["optimal_path"], result["optimal_path"][1:])
+            for edge in graph[source]
+            if edge.target == target
+        )
+        assert route_cost == result["total_cost"]
+
+
+def test_search_trace_exposes_costs_frontier_and_examined_edges() -> None:
+    graph: dict[str, tuple[GraphEdge, ...]] = {
+        "start": (
+            GraphEdge("b", "to_b", 2.0),
+            GraphEdge("c", "to_c", 1.0),
+        ),
+        "b": (GraphEdge("goal", "b_to_goal", 1.0),),
+        "c": (GraphEdge("goal", "c_to_goal", 5.0),),
+        "goal": (),
+    }
+    heuristic = {"start": 2.0, "b": 1.0, "c": 1.0, "goal": 0.0}
+
+    astar = a_star_search(graph, "start", "goal", lambda node: heuristic[node])
+    first_step = astar["trace_steps"][0]
+    assert first_step["current_node"] == "start"
+    assert (first_step["g_cost"], first_step["h_cost"], first_step["f_cost"]) == (
+        0.0,
+        2.0,
+        2.0,
+    )
+    assert first_step["frontier"] == ["c", "b"]
+    assert first_step["frontier_costs"] == [
+        {"node": "c", "g_cost": 1.0, "h_cost": 1.0, "f_cost": 2.0},
+        {"node": "b", "g_cost": 2.0, "h_cost": 1.0, "f_cost": 3.0},
+    ]
+    assert first_step["node_costs"]["b"] == {
+        "g_cost": 2.0,
+        "h_cost": 1.0,
+        "f_cost": 3.0,
+    }
+    assert first_step["traversed_edges"] == [
+        {"source": "start", "target": "b"},
+        {"source": "start", "target": "c"},
+    ]
+
+    ucs = uniform_cost_search(graph, "start", "goal")
+    assert ucs["trace_steps"][0]["visited"] == ["start"]
+    assert ucs["trace_steps"][0]["frontier"] == ["c", "b"]
+    assert astar["optimal_path"] == ucs["optimal_path"] == ["start", "b", "goal"]
+    assert astar["total_cost"] == ucs["total_cost"] == 3.0

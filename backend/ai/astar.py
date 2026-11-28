@@ -8,15 +8,13 @@ try:
     from .graph_model import (
         GraphEdge,
         ServiceStateGraph,
-        SERVICE_ROUTE_STAGES,
-        minimum_remaining_stage_duration,
+        minimum_remaining_costs,
     )
 except ImportError:
     from ai.graph_model import (
         GraphEdge,
         ServiceStateGraph,
-        SERVICE_ROUTE_STAGES,
-        minimum_remaining_stage_duration,
+        minimum_remaining_costs,
     )
 
 
@@ -26,13 +24,12 @@ def astar_search(
     goal_state: str,
     heuristic: Callable[[str], float] | None = None,
 ) -> dict[str, object]:
-    """Run A* using an admissible minimum-remaining-stage heuristic."""
+    """Run A* with an admissible minimum-remaining-route-cost heuristic."""
 
     if heuristic is None:
-        def minimum_remaining_stage_duration(node: str) -> float:
-            return _minimum_remaining_stage_duration(graph, node)
-
-        heuristic = minimum_remaining_stage_duration
+        adjacency = graph.adjacency if isinstance(graph, ServiceStateGraph) else graph
+        remaining_costs = minimum_remaining_costs(adjacency, goal_state)
+        heuristic = lambda node: remaining_costs.get(node, 0.0)
     heuristic_values: dict[str, float] = {}
     trace_steps: list[dict[str, object]] = []
     heuristic_values[start_state] = heuristic(start_state)
@@ -43,12 +40,14 @@ def astar_search(
     best_cost: dict[str, float] = {start_state: 0.0}
     parent: dict[str, str | None] = {start_state: None}
     nodes_expanded = 0
+    expanded_nodes: list[str] = []
 
     while frontier:
         _, cost, _, node = _pop_min(frontier)
         if cost != best_cost.get(node):
             continue
         nodes_expanded += 1
+        expanded_nodes.append(node)
         if node == goal_state:
             path: list[str] = []
             current: str | None = node
@@ -56,13 +55,25 @@ def astar_search(
                 path.append(current)
                 current = parent[current]
             path.reverse()
+            frontier_nodes, frontier_costs = _frontier_snapshot(
+                frontier,
+                best_cost,
+                heuristic_values,
+            )
+            node_heuristic = heuristic_values[node]
             trace_steps.append(
                 {
                     "step": len(trace_steps),
                     "current_node": node,
-                    "frontier": [item[3] for item in frontier],
-                    "visited": list(best_cost),
+                    "frontier": frontier_nodes,
+                    "visited": list(expanded_nodes),
                     "action": "goal_test",
+                    "g_cost": cost,
+                    "h_cost": node_heuristic,
+                    "f_cost": cost + node_heuristic,
+                    "frontier_costs": frontier_costs,
+                    "node_costs": _node_costs(best_cost, heuristic_values),
+                    "traversed_edges": [],
                 }
             )
             return {
@@ -73,11 +84,13 @@ def astar_search(
                 "heuristic_values": heuristic_values,
                 "trace_steps": trace_steps,
             }
+        traversed_edges: list[dict[str, str]] = []
         for edge in _neighbors(graph, node):
             if edge.cost < 0:
                 raise ValueError("negative edge cost")
             new_cost = cost + edge.cost
             if new_cost < best_cost.get(edge.target, float("inf")):
+                traversed_edges.append({"source": node, "target": edge.target})
                 best_cost[edge.target] = new_cost
                 parent[edge.target] = node
                 edge_heuristic = heuristic(edge.target)
@@ -92,13 +105,25 @@ def astar_search(
                     ),
                 )
                 insertion_order += 1
+        frontier_nodes, frontier_costs = _frontier_snapshot(
+            frontier,
+            best_cost,
+            heuristic_values,
+        )
+        node_heuristic = heuristic_values[node]
         trace_steps.append(
             {
                 "step": len(trace_steps),
                 "current_node": node,
-                "frontier": [item[3] for item in frontier],
-                "visited": list(best_cost),
+                "frontier": frontier_nodes,
+                "visited": list(expanded_nodes),
                 "action": "expand_neighbors",
+                "g_cost": cost,
+                "h_cost": node_heuristic,
+                "f_cost": cost + node_heuristic,
+                "frontier_costs": frontier_costs,
+                "node_costs": _node_costs(best_cost, heuristic_values),
+                "traversed_edges": traversed_edges,
             }
         )
     return {
@@ -109,31 +134,6 @@ def astar_search(
         "heuristic_values": heuristic_values,
         "trace_steps": trace_steps,
     }
-
-
-def _minimum_remaining_stage_duration(
-    graph: ServiceStateGraph | Mapping[str, Sequence[GraphEdge]],
-    node_id: str,
-) -> float:
-    """Sum minimum durations for the remaining stages in the route graph."""
-
-    if isinstance(graph, ServiceStateGraph):
-        return minimum_remaining_stage_duration(
-            node_id,
-            graph.service_duration["service"],
-        )
-    if node_id not in SERVICE_ROUTE_STAGES:
-        return 0.0
-    estimate = 0.0
-    current = node_id
-    while current != SERVICE_ROUTE_STAGES[-1]:
-        outgoing = graph.get(current, ())
-        if not outgoing:
-            return 0.0
-        edge = min(outgoing, key=lambda candidate: candidate.cost)
-        estimate += edge.cost
-        current = edge.target
-    return estimate
 
 
 def _neighbors(
@@ -178,6 +178,47 @@ def _pop_min(heap: list[tuple[float, float, int, str]]) -> tuple[float, float, i
             heap[index], heap[smallest] = heap[smallest], heap[index]
             index = smallest
     return minimum
+
+
+def _frontier_snapshot(
+    frontier: list[tuple[float, float, int, str]],
+    best_cost: Mapping[str, float],
+    heuristic_values: Mapping[str, float],
+) -> tuple[list[str], list[dict[str, float | str]]]:
+    pending = list(frontier)
+    frontier_nodes: list[str] = []
+    frontier_costs: list[dict[str, float | str]] = []
+    recorded: set[str] = set()
+    while pending:
+        _, cost, _, node = _pop_min(pending)
+        if cost != best_cost.get(node) or node in recorded:
+            continue
+        recorded.add(node)
+        heuristic = heuristic_values[node]
+        frontier_nodes.append(node)
+        frontier_costs.append(
+            {
+                "node": node,
+                "g_cost": cost,
+                "h_cost": heuristic,
+                "f_cost": cost + heuristic,
+            }
+        )
+    return frontier_nodes, frontier_costs
+
+
+def _node_costs(
+    best_cost: Mapping[str, float],
+    heuristic_values: Mapping[str, float],
+) -> dict[str, dict[str, float]]:
+    return {
+        node: {
+            "g_cost": cost,
+            "h_cost": heuristic_values[node],
+            "f_cost": cost + heuristic_values[node],
+        }
+        for node, cost in best_cost.items()
+    }
 
 
 a_star_search = astar_search

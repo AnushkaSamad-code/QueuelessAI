@@ -2,7 +2,7 @@
 
 ## 1. Search Model
 
-Search operates on the weighted directed graph \(G=(V,E,W)\). A node \(n\) stores its state, parent, path cost \(g(n)\), and remaining stages. The goal test succeeds when the token reaches `service_completion`. All edge costs are non-negative.
+Search operates on a weighted directed graph \(G=(V,E,W)\). A node \(n\) stores its state, parent, path cost \(g(n)\), and remaining route cost. The goal test succeeds when the search reaches `Service Completed`. All edge costs are non-negative.
 
 Let:
 
@@ -137,90 +137,38 @@ A_STAR(problem, heuristic):
 | Worst-case time | \(O(b^{1+\lfloor C^*/\epsilon\rfloor})\), with lower practical expansion when \(h\) is informative. |
 | Worst-case space | \(O(b^{1+\lfloor C^*/\epsilon\rfloor})\). |
 
-## 5. QueueLess AI Heuristic
+## 5. QueueLess AI Workflow and Heuristic
 
-Let `remaining_stages(n)` be the ordered stages not yet completed at node \(n\). Define:
+The directed graph represents two plausible laboratory processing alternatives after sample collection:
 
-$$
-h(n)=\sum_{k\in\text{remaining\_stages}(n)}
-\min_{i\in\{1,2,3\}}D_{\text{service}}(k,c_i).
-$$
+- **Manual bench analysis:** fewer state transitions, with a longer modeled processing duration.
+- **Automated analyzer:** analyzer intake followed by automated analysis; more transitions, with a shorter modeled processing duration.
 
-The heuristic ignores waiting, transfers, and transition overhead. Ignoring non-negative costs can only make the estimate smaller than the true remaining cost.
+Both routes share Registration, Sample Collection, Result Validation, Report Collection, and Service Completed. For the default service, the configured Registration, Sample Collection, and Report Collection estimates are 5, 8, and 3 minutes. The instructional route assumptions are 12 minutes for manual analysis, 2 minutes for analyzer intake, 5 minutes for automated analysis, and 1 minute for result validation. They are explicit academic estimates, not measured lab data, clinical guidance, or live analyzer availability.
 
-### 5.1 Admissibility Proof
+The path costs are therefore:
 
-Let \(h^*(n)\) be the true minimum cost from \(n\) to a goal.
+| Route | Transitions | Modeled duration |
+|---|---:|---:|
+| Registration → Sample Collection → Manual Bench Analysis → Result Validation → Report Collection → Service Completed | 5 | 29 min |
+| Registration → Sample Collection → Analyzer Intake → Automated Analysis → Result Validation → Report Collection → Service Completed | 6 | 24 min |
 
-1. Every valid solution must process every \(k\in\text{remaining\_stages}(n)\).
-2. For any counter \(c_i\), the service duration satisfies:
-   \[
-   D_{\text{service}}(k,c_i)\geq
-   \min_{j\in\{1,2,3\}}D_{\text{service}}(k,c_j).
-   \]
-3. Therefore, the sum of mandatory service durations on any solution path is at least \(h(n)\).
-4. The actual path also pays non-negative waiting and transition costs.
-5. Hence every solution path has cost at least \(h(n)\), and the least such path satisfies:
-   \[
-   h(n)\leq h^*(n).
-   \]
+BFS chooses the manual route because it minimizes transitions, not weighted duration. UCS and A* choose the automated route because its cumulative estimated cost is lower. This is a deliberate, explainable trade-off in the instructional graph; the route search does not allocate counters or determine real laboratory handling.
 
-Thus \(h\) is admissible.
+For any selected goal \(t\), the implementation computes \(h(n,t)\) as the exact minimum non-negative path cost from \(n\) to \(t\) by searching backward from the goal. Thus \(h(t,t)=0\), unreachable states receive a zero estimate, and for every edge \(n\to n'\), \(h(n,t)\leq c(n,n')+h(n',t)\). The heuristic is admissible and consistent. Its preprocessing uses a simple \(O(|V|^2+|E|)\) reverse shortest-path pass; BFS, UCS, and A* then emit their own actual expansion, frontier, cost, and traversed-edge traces.
 
-### 5.2 Consistency Proof
+## 6. Default A* Trace
 
-Consider an edge \(n\rightarrow n'\) that completes the next stage \(k\). Let its actual step cost be:
+For the default service and `Service Completed` goal, A* expands the lower-cost automated route while keeping the manual alternative in the frontier:
 
-$$
-w(n,n')=W_{\text{wait}}+D_{\text{service}}(k,c_i)+\tau_{\text{transition}}.
-$$
+| Expanded state | \(g(n)\) | \(h(n)\) | \(f(n)=g(n)+h(n)\) | Relevant frontier |
+|---|---:|---:|---:|---|
+| Registration | 0 | 24 | 24 | Sample Collection: \(g=5,h=19,f=24\) |
+| Sample Collection | 5 | 19 | 24 | Analyzer Intake: \(g=15,h=9,f=24\); Manual Bench Analysis: \(g=25,h=4,f=29\) |
+| Analyzer Intake | 15 | 9 | 24 | Automated Analysis: \(g=20,h=4,f=24\) |
+| Automated Analysis | 20 | 4 | 24 | Result Validation: \(g=21,h=3,f=24\) |
+| Result Validation | 21 | 3 | 24 | Report Collection: \(g=24,h=0,f=24\) |
+| Report Collection | 24 | 0 | 24 | Service Completed: \(g=24,h=0,f=24\) |
+| Service Completed | 24 | 0 | 24 | Goal reached |
 
-1. The remaining stages in \(n'\) are the remaining stages in \(n\) with \(k\) removed.
-2. Therefore:
-   \[
-   h(n)-h(n')=
-   \min_jD_{\text{service}}(k,c_j).
-   \]
-3. Since counter \(c_i\) performs \(k\):
-   \[
-   \min_jD_{\text{service}}(k,c_j)
-   \leq D_{\text{service}}(k,c_i).
-   \]
-4. Since waiting and transition costs are non-negative:
-   \[
-   D_{\text{service}}(k,c_i)
-   \leq w(n,n').
-   \]
-5. Thus:
-   \[
-   h(n)\leq w(n,n')+h(n').
-   \]
-
-This is the consistency inequality. At a goal, the remaining-stage set is empty and \(h(\text{goal})=0\). Therefore the heuristic is consistent under the stated edge-cost model.
-
-## 6. Q101 Dry-Run Trace
-
-Assume token `Q101` has three remaining stages and the following durations:
-
-| Stage | Counter 1 | Counter 2 | Counter 3 |
-|---|---:|---:|---:|
-| Registration | 5 | 4 | 3 |
-| Sample Collection | 8 | 7 | 6 |
-| Report Collection | 2 | 2 | 1 |
-
-Assume each counter assignment edge has one minute of transition cost, no waiting cost, and the search graph contains the three counter branches. BFS minimizes depth, whereas UCS and A* minimize duration plus transition cost.
-
-| Step | Current node | BFS frontier choice | UCS frontier choice \(g\) | A* frontier choice \(f=g+h\) |
-|---:|---|---|---|---|
-| 0 | `waiting_queue` | Expand `counter_1.registration` (in insertion order) | Choose `counter_3.registration` with \(g=4\) | Choose `counter_3.registration` with \(f=4+(6+1)=11\) |
-| 1 | Counter 1 / Counter 3 registration | Enqueue all sample-collection nodes at depth 2 | Expand `counter_3.sample_collection`, \(g=11\) | Expand `counter_3.sample_collection`, \(f=11+(1)=12\) |
-| 2 | Sample collection | Enqueue all report-collection nodes at depth 3 | Expand `counter_3.report_collection`, \(g=13\) | Expand `counter_3.report_collection`, \(f=13\) |
-| 3 | Report collection | Return first depth-4 completion branch, potentially Counter 1 | Expand `service_completion`, \(g=14\) | Expand `service_completion`, \(f=14\) |
-
-The optimal branch for the stated data is Counter 3:
-
-$$
-1+3+1+6+1+1+1=14\text{ minutes},
-$$
-
-where the terms are assignment transition, registration, stage transition, sample collection, stage transition, report collection, and completion transition. BFS remains complete and returns a shallowest path, but its result depends on branch order when all branches have equal depth and therefore need not minimize the 14-minute cost.
+If a selected goal cannot be reached from the chosen start, each algorithm reports no path and retains its actual unsuccessful trace.

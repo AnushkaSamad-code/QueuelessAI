@@ -71,6 +71,7 @@ export interface BookResponse {
     total_cost: number;
     estimated_wait_min: number;
     route_cost: number;
+    strategy: "minimum_projected_finish_time";
   };
 }
 
@@ -94,6 +95,8 @@ export interface SearchComparison {
   graph: {
     nodes: SearchGraphNode[];
     edges: SearchGraphEdge[];
+    width: number;
+    height: number;
   };
   results: Record<"BFS" | "UCS" | "A*", SearchResult>;
   problem_formulation: {
@@ -101,6 +104,7 @@ export interface SearchComparison {
     goal_state: string;
     actions: string[];
     transition_model: string;
+    state_space: string;
     path_cost_function: string;
     heuristic_function: string;
     goal_test: string;
@@ -113,6 +117,19 @@ export interface SearchTraceStep {
   frontier: string[];
   visited: string[];
   action: string;
+  g_cost: number;
+  h_cost: number;
+  f_cost: number;
+  frontier_costs: SearchCostEntry[];
+  node_costs: Record<string, SearchCostEntry>;
+  traversed_edges: Array<{ source: string; target: string }>;
+}
+
+export interface SearchCostEntry {
+  node?: string;
+  g_cost: number;
+  h_cost: number;
+  f_cost: number;
 }
 
 export interface SearchGraphNode {

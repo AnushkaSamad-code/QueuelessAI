@@ -5,14 +5,33 @@ const ALGORITHMS = ["BFS", "UCS", "A*"];
 const GRAPH_STATES = [
   "Registration",
   "Sample Collection",
+  "Manual Bench Analysis",
+  "Analyzer Intake",
+  "Automated Analysis",
+  "Result Validation",
   "Report Collection",
   "Service Completed",
 ];
-const NODE_WIDTH = 156;
+const NODE_WIDTH = 180;
 const NODE_HEIGHT = 70;
 
 function costLabel(cost) {
   return Number.isInteger(cost) ? `${cost} min` : `${cost.toFixed(1)} min`;
+}
+
+function edgeEndpoints(from, to) {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const horizontalRatio = NODE_WIDTH / 2 / Math.abs(dx || Number.EPSILON);
+  const verticalRatio = NODE_HEIGHT / 2 / Math.abs(dy || Number.EPSILON);
+  const fromRatio = Math.min(horizontalRatio, verticalRatio);
+  const toRatio = fromRatio;
+  return {
+    x1: from.x + dx * fromRatio,
+    y1: from.y + dy * fromRatio,
+    x2: to.x - dx * toRatio,
+    y2: to.y - dy * toRatio,
+  };
 }
 
 /**
@@ -20,6 +39,7 @@ function costLabel(cost) {
  */
 export default function GraphVisualizer({ services }) {
   const [serviceId, setServiceId] = useState(services[0]?.service_id ?? "");
+  const [startState, setStartState] = useState("Registration");
   const [goalState, setGoalState] = useState("Service Completed");
   const [algorithm, setAlgorithm] = useState("A*");
   const [comparison, setComparison] = useState(null);
@@ -28,6 +48,7 @@ export default function GraphVisualizer({ services }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [zoom, setZoom] = useState(1);
+  const [animationIntervalMs, setAnimationIntervalMs] = useState(750);
 
   useEffect(() => {
     if (!services.length) {
@@ -38,7 +59,7 @@ export default function GraphVisualizer({ services }) {
   }, [services, serviceId]);
 
   useEffect(() => {
-    if (!serviceId || !goalState) {
+    if (!serviceId || !startState || !goalState) {
       setComparison(null);
       setLoading(false);
       return undefined;
@@ -49,7 +70,7 @@ export default function GraphVisualizer({ services }) {
     setPlaying(false);
     setError("");
     setLoading(true);
-    compareRoute(serviceId, goalState)
+    compareRoute(serviceId, startState, goalState)
       .then((result) => {
         if (active) setComparison(result);
       })
@@ -65,34 +86,53 @@ export default function GraphVisualizer({ services }) {
     return () => {
       active = false;
     };
-  }, [serviceId, goalState, algorithm]);
+  }, [serviceId, startState, goalState, algorithm]);
 
   const result = comparison?.results?.[algorithm];
   const trace = result?.trace_steps ?? [];
   const currentStep = stepIndex >= 0 ? trace[stepIndex] ?? null : null;
   const visited = useMemo(() => new Set(currentStep?.visited ?? []), [currentStep]);
   const frontier = useMemo(() => new Set(currentStep?.frontier ?? []), [currentStep]);
-  const optimalPath = useMemo(() => new Set(result?.optimal_path ?? []), [result]);
+  const finished = stepIndex >= 0 && stepIndex === trace.length - 1;
+  const optimalPath = useMemo(
+    () => new Set(finished ? result?.optimal_path ?? [] : []),
+    [finished, result],
+  );
+  const optimalPathEdges = useMemo(() => {
+    const path = finished ? result?.optimal_path ?? [] : [];
+    return new Set(path.slice(1).map((node, index) => `${path[index]}\u0000${node}`));
+  }, [finished, result]);
+  const traversedEdges = useMemo(() => {
+    const edges = new Set();
+    trace.slice(0, stepIndex + 1).forEach((step) => {
+      (step.traversed_edges ?? []).forEach((edge) => {
+        edges.add(`${edge.source}\u0000${edge.target}`);
+      });
+    });
+    return edges;
+  }, [stepIndex, trace]);
+  const currentEdges = useMemo(
+    () => new Set((currentStep?.traversed_edges ?? []).map((edge) => `${edge.source}\u0000${edge.target}`)),
+    [currentStep],
+  );
   const nodes = comparison?.graph?.nodes ?? [];
   const edges = comparison?.graph?.edges ?? [];
+  const graphStates = nodes.length ? nodes.map((node) => node.id) : GRAPH_STATES;
+  const graphWidth = comparison?.graph?.width ?? 1400;
+  const graphHeight = comparison?.graph?.height ?? 420;
   const noRoute = Boolean(result && result.optimal_path.length === 0);
 
   useEffect(() => {
     if (!playing) return undefined;
     const timer = window.setInterval(() => {
       setStepIndex((current) => Math.min(current + 1, trace.length - 1));
-    }, 750);
+    }, animationIntervalMs);
     return () => window.clearInterval(timer);
-  }, [playing, trace.length]);
+  }, [animationIntervalMs, playing, trace.length]);
 
   useEffect(() => {
     if (playing && (!trace.length || stepIndex >= trace.length - 1)) setPlaying(false);
   }, [playing, stepIndex, trace.length]);
-
-  const finiteCosts = ALGORITHMS
-    .map((name) => comparison?.results?.[name]?.total_cost)
-    .filter((cost) => cost !== null && cost !== undefined);
-  const minWeightedCost = finiteCosts.length ? Math.min(...finiteCosts) : null;
 
   function resetExecution() {
     setPlaying(false);
@@ -101,6 +141,7 @@ export default function GraphVisualizer({ services }) {
   }
 
   function chooseService(value) {
+    if (value === serviceId) return;
     resetExecution();
     setComparison(null);
     setError("");
@@ -108,13 +149,23 @@ export default function GraphVisualizer({ services }) {
   }
 
   function chooseGoal(value) {
+    if (value === goalState) return;
     resetExecution();
     setComparison(null);
     setError("");
     setGoalState(value);
   }
 
+  function chooseStart(value) {
+    if (value === startState) return;
+    resetExecution();
+    setComparison(null);
+    setError("");
+    setStartState(value);
+  }
+
   function chooseAlgorithm(value) {
+    if (value === algorithm) return;
     resetExecution();
     setComparison(null);
     setError("");
@@ -127,19 +178,19 @@ export default function GraphVisualizer({ services }) {
         <div className="panel-heading">
           <div className="panel-eyebrow">PROBLEM A · SERVICE ROUTE SEARCH</div>
           <h2>Problem Formulation</h2>
-          <p>Searches use the same fixed diagnostic workflow; counter assignment is a separate problem.</p>
+          <p>Route search is separate from counter assignment. Manual and automated analysis routes use instructional estimates.</p>
         </div>
         <div className="formulation-grid">
           {[
-            ["Initial State", comparison?.problem_formulation?.initial_state ?? "Registration"],
+            ["Initial State", startState],
             ["Goal State", goalState],
-            ["Actions", (comparison?.problem_formulation?.actions ?? ["Complete the current diagnostic stage"]).join("; ")],
-            ["Transition Model", comparison?.problem_formulation?.transition_model ?? "Registration → Sample Collection → Report Collection → Service Completed"],
-            ["State Space", GRAPH_STATES.join(" → ")],
-            ["Graph Representation", "Directed graph represented as states with outgoing weighted edges."],
+            ["Actions", (comparison?.problem_formulation?.actions ?? []).join("; ") || "Follow a supported workflow transition"],
+            ["Transition Model", comparison?.problem_formulation?.transition_model ?? "Directed weighted transitions through laboratory processing."],
+            ["State Space", comparison?.problem_formulation?.state_space ?? graphStates.join(", ")],
+            ["Graph Representation", "Directed weighted graph with manual bench and automated analyzer alternatives."],
             ["Dictionary Representation", "Each state maps to its outgoing actions and successor states."],
-            ["Path Cost Function", comparison?.problem_formulation?.path_cost_function ?? "g(n) = cumulative estimated stage duration in minutes"],
-            ["Heuristic Function h(n)", comparison?.problem_formulation?.heuristic_function ?? "Sum of minimum remaining stage durations; an admissible lower bound."],
+            ["Path Cost Function", comparison?.problem_formulation?.path_cost_function ?? "g(n) = cumulative estimated workflow duration in minutes"],
+            ["Heuristic Function h(n)", comparison?.problem_formulation?.heuristic_function ?? "Minimum estimated remaining route cost to the selected goal."],
             ["Goal Test", `Current state equals ${goalState}`],
           ].map(([label, value]) => (
             <div className="formulation-item" key={label}>
@@ -154,8 +205,8 @@ export default function GraphVisualizer({ services }) {
         <div className="graph-toolbar">
           <div className="graph-toolbar-heading">
             <span className="graph-kicker">INTERACTIVE SEARCH TRACE</span>
-            <h2>Diagnostic service route</h2>
-            <p>BFS minimizes edge count; UCS and A* compare cumulative duration cost.</p>
+            <h2>Diagnostic workflow alternatives</h2>
+            <p>BFS minimizes transitions; UCS and A* minimize estimated workflow duration.</p>
           </div>
           <div className="graph-controls">
             <label>
@@ -167,9 +218,15 @@ export default function GraphVisualizer({ services }) {
               </select>
             </label>
             <label>
+              <span>Start state</span>
+              <select value={startState} onChange={(event) => chooseStart(event.target.value)}>
+                {graphStates.map((state) => <option value={state} key={state}>{state}</option>)}
+              </select>
+            </label>
+            <label>
               <span>Goal state</span>
               <select value={goalState} onChange={(event) => chooseGoal(event.target.value)}>
-                {GRAPH_STATES.map((state) => <option value={state} key={state}>{state}</option>)}
+                {graphStates.map((state) => <option value={state} key={state}>{state}</option>)}
               </select>
             </label>
             <label>
@@ -189,44 +246,67 @@ export default function GraphVisualizer({ services }) {
               <button className="button button-secondary button-small" type="button" onClick={() => setZoom((value) => Math.min(1.4, Number((value + 0.1).toFixed(1))))} aria-label="Zoom in">+</button>
               <button className="button button-secondary button-small" type="button" onClick={() => setZoom(1)}>Fit</button>
               <button className="button button-secondary button-small" type="button" onClick={resetExecution}>Reset</button>
-              <button className="button button-primary button-small" type="button" disabled={loading || !trace.length || noRoute} onClick={() => { setPlaying(false); setStepIndex(0); }}>Explore</button>
+              <button className="button button-primary button-small" type="button" disabled={loading || !trace.length} onClick={() => { setPlaying(false); setStepIndex(0); }}>Explore</button>
+              <label className="graph-speed-control" htmlFor="graph-animation-speed">
+                <span>Speed</span>
+                <input id="graph-animation-speed" type="range" min="250" max="1500" step="50" value={animationIntervalMs} onChange={(event) => setAnimationIntervalMs(Number(event.target.value))} aria-label="Animation speed" />
+                <small>{(1000 / animationIntervalMs).toFixed(1)} steps/s</small>
+              </label>
               <span className="graph-action-spacer" />
-              <button className="button button-secondary button-small" type="button" disabled={loading || stepIndex < 0} onClick={() => { setPlaying(false); setStepIndex((value) => Math.max(-1, value - 1)); }}>Back</button>
-              <button className="button button-primary button-small" type="button" disabled={loading || !trace.length || noRoute} onClick={() => { if (stepIndex >= trace.length - 1) setStepIndex(-1); setPlaying((value) => !value); }}>{playing ? "Pause" : "Play"}</button>
-              <button className="button button-secondary button-small" type="button" disabled={loading || !trace.length || noRoute} onClick={() => { setPlaying(false); setStepIndex((value) => Math.min(trace.length - 1, value + 1)); }}>Next</button>
+              <button className="button button-secondary button-small" type="button" disabled={loading || stepIndex < 0} onClick={() => { setPlaying(false); setStepIndex((value) => Math.max(-1, value - 1)); }}>Step Back</button>
+              <button className="button button-primary button-small" type="button" disabled={loading || !trace.length} onClick={() => { if (stepIndex >= trace.length - 1) setStepIndex(-1); setPlaying((value) => !value); }}>{playing ? "Pause" : "Play"}</button>
+              <button className="button button-secondary button-small" type="button" disabled={loading || !trace.length} onClick={() => { setPlaying(false); setStepIndex((value) => Math.min(trace.length - 1, value + 1)); }}>Step Forward</button>
             </div>
             <div className="graph-legend">
+              <span><i className="legend-unvisited" /> Unvisited</span>
               <span><i className="legend-start" /> Start node</span>
+              <span><i className="legend-current" /> Exploring</span>
               <span><i className="legend-explored" /> Explored</span>
               <span><i className="legend-frontier" /> Frontier</span>
               <span><i className="legend-optimal" /> Optimal path</span>
               <span><i className="legend-goal" /> Goal node</span>
             </div>
             <div className="route-graph-wrap">
-              <svg className="route-graph" viewBox="0 0 900 250" role="img" aria-label={`Diagnostic service graph from Registration to ${goalState}`}>
+              <svg
+                className="route-graph"
+                viewBox={`0 0 ${graphWidth} ${graphHeight}`}
+                style={{ minWidth: `${graphWidth}px`, height: `${graphHeight}px` }}
+                role="img"
+                aria-label={`Diagnostic service graph from ${startState} to ${goalState}`}
+              >
                 <defs>
                   <marker id="route-arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
                     <path d="M0,0 L0,6 L7,3 z" />
                   </marker>
                 </defs>
-                {!loading && comparison && <g transform={`translate(450 125) scale(${zoom}) translate(-450 -125)`}>
+                {!loading && comparison && <g transform={`translate(${graphWidth / 2} ${graphHeight / 2}) scale(${zoom}) translate(${-graphWidth / 2} ${-graphHeight / 2})`}>
                   {edges.map((edge) => {
                     const from = nodes.find((node) => node.id === edge.source);
                     const to = nodes.find((node) => node.id === edge.target);
                     if (!from || !to) return null;
-                    const onPath = optimalPath.has(edge.source) && optimalPath.has(edge.target);
-                    const isCurrent = currentStep?.current_node === edge.source;
+                    const edgeKey = `${edge.source}\u0000${edge.target}`;
+                    const endpoints = edgeEndpoints(from, to);
+                    const onPath = optimalPathEdges.has(edgeKey);
+                    const isCurrent = currentEdges.has(edgeKey);
+                    const wasTraversed = traversedEdges.has(edgeKey);
+                    const edgeClass = [
+                      "route-edge",
+                      wasTraversed && "route-edge-traversed",
+                      isCurrent && "route-edge-current",
+                      onPath && "route-edge-optimal",
+                    ].filter(Boolean).join(" ");
                     return (
-                      <g key={`${edge.source}-${edge.target}`} className={onPath ? "route-edge route-edge-optimal" : isCurrent ? "route-edge route-edge-current" : "route-edge"}>
-                        <line x1={from.x + NODE_WIDTH / 2} y1={from.y} x2={to.x - NODE_WIDTH / 2} y2={to.y} markerEnd="url(#route-arrow)" />
-                        <text x={(from.x + to.x) / 2} y={from.y - 17}>{costLabel(edge.cost)}</text>
+                      <g key={`${edge.source}-${edge.target}`} className={edgeClass}>
+                        <line {...endpoints} markerEnd="url(#route-arrow)" />
+                        <text x={(endpoints.x1 + endpoints.x2) / 2} y={(endpoints.y1 + endpoints.y2) / 2 - 9}>{costLabel(edge.cost)}</text>
                       </g>
                     );
                   })}
                   {nodes.map((node) => {
-                    const isStart = node.id === (comparison.problem_formulation?.initial_state ?? "Registration");
+                    const isStart = node.id === (comparison.problem_formulation?.initial_state ?? startState);
                     const isGoal = node.id === goalState;
                     const isCurrent = currentStep?.current_node === node.id;
+                    const costs = currentStep?.node_costs?.[node.id];
                     const className = [
                       "route-node",
                       isStart && "route-node-start",
@@ -241,6 +321,7 @@ export default function GraphVisualizer({ services }) {
                         <rect x={-NODE_WIDTH / 2} y={-NODE_HEIGHT / 2} width={NODE_WIDTH} height={NODE_HEIGHT} rx="13" />
                         <text className="route-node-label" textAnchor="middle" y="-3">{node.label}</text>
                         <text className="route-node-hint" textAnchor="middle" y="18">{isStart ? "INITIAL STATE" : isGoal ? "GOAL STATE" : "SERVICE STAGE"}</text>
+                        {algorithm === "A*" && costs && <text className="route-node-costs" textAnchor="middle" y="30">{`g ${costs.g_cost} · h ${costs.h_cost} · f ${costs.f_cost}`}</text>}
                       </g>
                     );
                   })}
@@ -250,7 +331,7 @@ export default function GraphVisualizer({ services }) {
               {!loading && !comparison && !error && <div className="graph-loading-overlay">Select a service to explore its route.</div>}
             </div>
             {error && <div className="alert alert-error" role="alert">{error}</div>}
-            {noRoute && <div className="alert alert-warning" role="status">No valid route found from the initial state to {goalState}.</div>}
+            {noRoute && <div className="alert alert-warning" role="status">No valid route found from {startState} to {goalState}. You can still step through the explored states.</div>}
           </div>
 
           <aside className="graph-trace-panel" aria-live="polite">
@@ -259,9 +340,11 @@ export default function GraphVisualizer({ services }) {
             {currentStep ? <>
               <div className="trace-detail"><span>Current state</span><strong>{currentStep.current_node}</strong></div>
               <div className="trace-detail"><span>Action</span><strong>{currentStep.action.replaceAll("_", " ")}</strong></div>
+              <div className="trace-detail"><span>g(n) · h(n) · f(n)</span><strong>{costLabel(currentStep.g_cost)} · {costLabel(currentStep.h_cost)} · {costLabel(currentStep.f_cost)}</strong></div>
               <div className="trace-detail"><span>Frontier</span><strong>{currentStep.frontier.length ? currentStep.frontier.join(", ") : "Empty"}</strong></div>
-              <div className="trace-detail"><span>Visited</span><strong>{currentStep.visited.length ? currentStep.visited.join(", ") : "None"}</strong></div>
-            </> : <p>{loading ? "Waiting for the selected search to finish." : error ? "Trace unavailable because the search failed." : noRoute ? "No active trace step: no valid route was found." : "No active trace step. Select Explore, Next, or Play."}</p>}
+              {algorithm === "A*" && currentStep.frontier_costs.length > 0 && <div className="trace-detail"><span>Open-set scores</span><strong>{currentStep.frontier_costs.map((entry) => `${entry.node}: g ${entry.g_cost}, h ${entry.h_cost}, f ${entry.f_cost}`).join(" · ")}</strong></div>}
+              <div className="trace-detail"><span>Expanded</span><strong>{currentStep.visited.length ? currentStep.visited.join(", ") : "None"}</strong></div>
+            </> : <p>{loading ? "Waiting for the selected search to finish." : error ? "Trace unavailable because the search failed." : noRoute ? "No active trace step. Explore to inspect the unsuccessful search." : "No active trace step. Select Explore, Next, or Play."}</p>}
           </aside>
         </div>
       </section>
@@ -278,14 +361,13 @@ export default function GraphVisualizer({ services }) {
             <tbody>
               {ALGORITHMS.map((name) => {
                 const item = comparison?.results?.[name];
-                const isWeightedOptimal = item?.total_cost !== null && item?.total_cost === minWeightedCost;
                 return (
                   <tr key={name}>
                     <td><button className={`algorithm-chip ${algorithm === name ? "algorithm-chip-active" : ""}`} onClick={() => chooseAlgorithm(name)}>{name}</button></td>
                     <td>{item ? item.optimal_path.length ? item.optimal_path.join(" → ") : "No valid route found" : "—"}</td>
                     <td>{item?.total_cost == null ? "—" : costLabel(item.total_cost)}</td>
                     <td>{item?.nodes_expanded ?? "—"}</td>
-                    <td>{!item ? "—" : item.optimal_path.length === 0 ? "Unreachable" : name === "BFS" ? (isWeightedOptimal ? "Fewest steps; lowest cost" : "Fewest steps") : "Weighted-cost optimal"}</td>
+                    <td>{!item ? "—" : item.optimal_path.length === 0 ? "Unreachable" : name === "BFS" ? "Fewest edges" : "Weighted-cost optimal"}</td>
                   </tr>
                 );
               })}
@@ -295,7 +377,7 @@ export default function GraphVisualizer({ services }) {
         <div className="algorithm-explanations">
           <p><strong>BFS</strong> explores by edge count, not weight.</p>
           <p><strong>UCS</strong> expands the lowest cumulative path cost g(n).</p>
-          <p><strong>A*</strong> expands f(n) = g(n) + h(n), using the remaining-duration lower bound.</p>
+          <p><strong>A*</strong> expands f(n) = g(n) + h(n), with a shortest-remaining-cost heuristic.</p>
         </div>
       </section>
     </div>

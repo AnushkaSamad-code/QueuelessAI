@@ -30,9 +30,13 @@ try:
         DuplicateStructureItem,
     )
     from backend.ai.graph_model import (
+        SERVICE_ROUTE_GOAL,
+        SERVICE_ROUTE_GRAPH_HEIGHT,
+        SERVICE_ROUTE_GRAPH_WIDTH,
+        SERVICE_ROUTE_LAYOUT,
+        SERVICE_ROUTE_START,
         SERVICE_ROUTE_STAGES,
         build_service_route_graph,
-        minimum_remaining_stage_duration,
         GraphEdge,
     )
     from backend.ai.counter_assignment import assign_best_counter
@@ -52,9 +56,13 @@ except ImportError:
         DuplicateStructureItem,
     )
     from backend.ai.graph_model import (
+        SERVICE_ROUTE_GOAL,
+        SERVICE_ROUTE_GRAPH_HEIGHT,
+        SERVICE_ROUTE_GRAPH_WIDTH,
+        SERVICE_ROUTE_LAYOUT,
+        SERVICE_ROUTE_START,
         SERVICE_ROUTE_STAGES,
         build_service_route_graph,
-        minimum_remaining_stage_duration,
         GraphEdge,
     )
     from backend.ai.counter_assignment import assign_best_counter
@@ -535,6 +543,10 @@ class QueueLessState:
                 token["assigned_path"] = json.loads(token["assigned_path"])
             except json.JSONDecodeError:
                 token["assigned_path"] = []
+        # No verified-appointment model exists, so legacy labels cannot grant priority.
+        token["priority_level"] = QueueLessState._normalized_priority_level(
+            str(token["priority_level"])
+        )
         arrival = datetime.fromisoformat(str(token["arrival_timestamp"]))
         if arrival.tzinfo is None:
             arrival = arrival.replace(tzinfo=timezone.utc)
@@ -622,7 +634,12 @@ class QueueLessState:
 
     @staticmethod
     def _base_priority(priority_level: str) -> int:
-        return {"STANDARD": 2, "APPOINTMENT": 1, "PRIORITY": 0}[priority_level]
+        normalized = QueueLessState._normalized_priority_level(priority_level)
+        return {"STANDARD": 2, "PRIORITY": 0}[normalized]
+
+    @staticmethod
+    def _normalized_priority_level(priority_level: str) -> str:
+        return "STANDARD" if priority_level == "APPOINTMENT" else priority_level
 
     def _recommend_counter(self, service_id: str) -> dict[str, object]:
         if service_id not in self.services:
@@ -660,9 +677,8 @@ class QueueLessState:
         graph = build_service_route_graph(durations)
         result = a_star_search(
             graph,
-            SERVICE_ROUTE_STAGES[0],
-            SERVICE_ROUTE_STAGES[-1],
-            lambda node: minimum_remaining_stage_duration(node, durations),
+            SERVICE_ROUTE_START,
+            SERVICE_ROUTE_GOAL,
         )
         self.service_graph = graph
         return {
@@ -775,11 +791,6 @@ class QueueLessState:
                 graph,
                 request.start_state,
                 request.goal_state,
-                lambda node: minimum_remaining_stage_duration(
-                    node,
-                    durations,
-                    request.goal_state,
-                ),
             )
         payload = dict(result)
         payload["graph"] = self._export_graph(graph)
@@ -820,36 +831,51 @@ class QueueLessState:
             )
             for algorithm in ("BFS", "UCS", "A*")
         }
+        graph_payload = results["A*"]["graph"]
+        graph_edges = graph_payload["edges"]
+        graph_nodes = graph_payload["nodes"]
         return {
             "service_id": selected_service,
-            "graph": results["A*"]["graph"],
+            "graph": graph_payload,
             "results": results,
             "problem_formulation": {
                 "initial_state": request.start_state,
                 "goal_state": request.goal_state,
-                "actions": ["Complete the current diagnostic stage"],
-                "transition_model": "Registration → Sample Collection → Report Collection → Service Completed",
-                "path_cost_function": "g(n) = cumulative estimated stage duration in minutes",
-                "heuristic_function": "h(n) = remaining stage durations from n to the selected goal",
-                "goal_test": "Current state equals Service Completed",
+                "actions": list(
+                    dict.fromkeys(
+                        str(edge["action"]) for edge in graph_edges
+                    )
+                ),
+                "transition_model": "; ".join(
+                    f"{edge['source']} → {edge['target']} ({float(edge['cost']):g} min)"
+                    for edge in graph_edges
+                ),
+                "state_space": ", ".join(str(node["label"]) for node in graph_nodes),
+                "path_cost_function": "g(n) = cumulative estimated workflow duration in minutes",
+                "heuristic_function": "h(n) = minimum estimated remaining route cost to the selected goal",
+                "goal_test": f"Current state equals {request.goal_state}",
             },
         }
 
     @staticmethod
     def _export_graph(
         graph: dict[str, Sequence[GraphEdge]],
-    ) -> dict[str, list[dict[str, object]]]:
+    ) -> dict[str, object]:
         nodes = [
             {
                 "id": stage,
                 "label": stage,
-                "x": index * 210 + 110,
-                "y": 120,
-                "lifecycle_state": "S6_COMPLETED" if index == 3 else "S5_IN_PROGRESS",
+                "x": SERVICE_ROUTE_LAYOUT[stage][0],
+                "y": SERVICE_ROUTE_LAYOUT[stage][1],
+                "lifecycle_state": "S6_COMPLETED" if stage == SERVICE_ROUTE_GOAL else "S5_IN_PROGRESS",
                 "counter_id": None,
-                "stage": stage,
+                "stage": {
+                    "Registration": "registration",
+                    "Sample Collection": "sample_collection",
+                    "Report Collection": "report_collection",
+                }.get(stage),
             }
-            for index, stage in enumerate(SERVICE_ROUTE_STAGES)
+            for stage in SERVICE_ROUTE_STAGES
         ]
         edges: list[dict[str, object]] = []
         positions = {node["id"]: node for node in nodes}
@@ -867,7 +893,12 @@ class QueueLessState:
                         "target_y": positions[edge.target]["y"],
                     }
                 )
-        return {"nodes": nodes, "edges": edges}
+        return {
+            "nodes": nodes,
+            "edges": edges,
+            "width": SERVICE_ROUTE_GRAPH_WIDTH,
+            "height": SERVICE_ROUTE_GRAPH_HEIGHT,
+        }
 
     def state_snapshot(self) -> dict[str, object]:
         all_tokens = list(self.array.traverse())
@@ -1117,7 +1148,7 @@ def _ensure_unique_counter_name(name: str, excluding_id: str | None = None) -> N
 @app.post("/api/services")
 def create_service(
     request: ServiceRequest,
-    _user: dict[str, object] = Depends(require_roles("STAFF", "ADMIN")),
+    _user: dict[str, object] = Depends(require_roles("ADMIN")),
 ) -> dict[str, object]:
     with runtime.lock:
         service_id = request.service_id.strip()
@@ -1178,7 +1209,7 @@ def create_service(
 def update_service(
     service_id: str,
     request: ServiceUpdateRequest,
-    _user: dict[str, object] = Depends(require_roles("STAFF", "ADMIN")),
+    _user: dict[str, object] = Depends(require_roles("ADMIN")),
 ) -> dict[str, object]:
     with runtime.lock:
         service = runtime.services.get(service_id)
@@ -1232,7 +1263,7 @@ def get_counters(
 @app.post("/api/counters")
 def create_counter(
     request: CounterRequest,
-    _user: dict[str, object] = Depends(require_roles("STAFF", "ADMIN")),
+    _user: dict[str, object] = Depends(require_roles("ADMIN")),
 ) -> dict[str, object]:
     with runtime.lock:
         counter_id = request.counter_id.strip()
@@ -1281,28 +1312,56 @@ def create_counter(
 def update_counter(
     counter_id: str,
     request: CounterUpdateRequest,
-    _user: dict[str, object] = Depends(require_roles("STAFF", "ADMIN")),
+    _user: dict[str, object] = Depends(require_roles("ADMIN")),
 ) -> dict[str, object]:
     with runtime.lock:
         if counter_id not in runtime.counter_lists:
             raise HTTPException(status_code=404, detail="Counter not found")
-        if request.status == "CLOSED" and runtime.current_by_counter[counter_id] is not None:
-            raise HTTPException(status_code=409, detail="Complete the current service before closing")
         supported = request.supported_services
         if supported is not None and set(supported) - set(runtime.services):
             raise HTTPException(status_code=422, detail="Counter references an unknown service")
-        name = (
-            _clean_required_name(request.name, "Counter name")
-            if request.name is not None
-            else runtime.counter_names[counter_id]
-        )
-        _ensure_unique_counter_name(name, counter_id)
         status = request.status or runtime.counter_status[counter_id]
         next_supported = (
             supported
             if supported is not None
             else runtime.counter_supported_services[counter_id]
         )
+        waiting_tokens = list(runtime.counter_lists[counter_id].traverse())
+        if status == "CLOSED" and runtime.current_by_counter[counter_id] is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="Complete the current service before closing",
+            )
+        current_token = runtime.current_by_counter[counter_id]
+        if (
+            current_token is not None
+            and str(current_token["service_id"]) not in next_supported
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Complete the current service before changing supported services",
+            )
+        if status == "CLOSED" and waiting_tokens:
+            raise HTTPException(
+                status_code=409,
+                detail="Process waiting tokens before closing this counter",
+            )
+        incompatible_waiting = [
+            str(token["service_id"])
+            for token in waiting_tokens
+            if str(token["service_id"]) not in next_supported
+        ]
+        if incompatible_waiting:
+            raise HTTPException(
+                status_code=409,
+                detail="Process waiting tokens before changing supported services",
+            )
+        name = (
+            _clean_required_name(request.name, "Counter name")
+            if request.name is not None
+            else runtime.counter_names[counter_id]
+        )
+        _ensure_unique_counter_name(name, counter_id)
         with runtime._connect() as connection:
             connection.execute(
                 """
