@@ -24,6 +24,14 @@ class BSTNode(Generic[T]):
         self.left = left
         self.right = right
 
+    @property
+    def item(self) -> T:
+        return self.payload
+
+    @item.setter
+    def item(self, value: T) -> None:
+        self.payload = value
+
 
 class TokenBST(Generic[T]):
     """Binary search tree storing one payload per token identifier."""

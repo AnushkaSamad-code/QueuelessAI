@@ -263,11 +263,16 @@ export function updateCounter(
 
 export function compareRoute(
   serviceId: string,
+  startState: string,
   goalState: string,
 ): Promise<SearchComparison> {
   return request<SearchComparison>("/api/ai/compare", {
     method: "POST",
-    body: JSON.stringify({ service_id: serviceId, goal_state: goalState }),
+    body: JSON.stringify({
+      service_id: serviceId,
+      start_state: startState,
+      goal_state: goalState,
+    }),
   });
 }
 

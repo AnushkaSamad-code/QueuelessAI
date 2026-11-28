@@ -2,131 +2,83 @@
 
 ## 1. Access and Roles
 
-Open the frontend at the configured Vite address and sign in with the account role:
+QueueLess AI presents two user-facing panels:
 
-- **Customer Portal:** book a diagnostic service and track a token.
-- **Staff Workspace:** dashboard, booking, counter operations, configuration, AI search, Data Structures, analytics, and profile.
-- **Admin and Staff** share the workspace shell; API authorization controls access to protected operations.
+- **Admin Workspace:** Administrators and staff use the same workspace and navigation. Both can view the operational dashboard, book patients, use the counter console and queue, and access the AI and Data Structures demonstrations. Administrators can add and edit services and counters; staff have read-only access to that configuration. Analytics are read-only.
+- **Customer Portal:** Guests and signed-in customers can book a diagnostic service and track a token. A signed-in customer can also view their profile.
 
-Do not share account credentials. A user may see only the data and actions permitted by their role.
+The API enforces role permissions for protected operations. An account's display name is not its authorization role. Do not share account credentials or screenshots containing patient details.
 
 ## 2. Customer Portal
 
-### 2.1 Book a Diagnostic Service
+### 2.1 Book and Track a Visit
 
-1. Open **Customer Booking** in the Staff Workspace or use the Customer Portal.
-2. Enter the patient name. The new booking field starts blank.
-3. Select one of the configured diagnostic services.
-4. Review the displayed estimated service duration.
-5. Select **Generate digital token** and keep the returned token ID.
+1. Select a diagnostic service and enter the patient name. The name field starts blank and can be cleared.
+2. Select **Generate digital token**. The server assigns the token and `STANDARD` priority.
+3. Keep the token ID shown in the confirmation. The tracker follows the token automatically; enter an ID to look up another token.
+4. The tracker displays the patient, service, status, counter when assigned, and an estimated wait while waiting. The ETA is an estimate, not a guaranteed start time.
+5. A completed token displays **Service Completed** and no active ETA or route.
 
-The current system does not verify appointment dates, time slots, or appointment eligibility. Do not treat a booking as a confirmed time-slot appointment.
+The system has no appointment records, appointment source, or staff verification workflow. It does not verify dates, time slots, or eligibility, so appointment-based priority is disabled. Public bookings receive STANDARD priority; client-supplied priority or appointment-verification fields are rejected.
 
-### 2.2 Scheduling Priority
+### 2.2 Customer Profile
 
-Public bookings are assigned `STANDARD` priority by the server; clients cannot choose elevated priority or backdate arrival time. Queue ordering uses effective priority, then the earliest server-recorded `arrival_timestamp`, then token ID for deterministic ties. The system has no verified appointment-priority mechanism, so appointment-based priority is not applied.
+Customers who sign in can open **Profile** in the portal header to view the name and email attached to their account. Guests do not have an account profile.
 
-### 2.3 Receive and Track a Digital Token
+### 2.3 Waiting-Time Analytics
 
-1. The booking response displays the generated token, for example `Q101`, patient, selected service, and status.
-2. The token tracker refreshes automatically; a patient can also enter a token ID to look it up.
-3. A waiting token may display an estimated wait. The estimate is not a guaranteed start time.
-4. A called or in-progress token displays its lifecycle status. A completed token displays **Service Completed** and no longer shows an active route or ETA.
+Average waiting time is the mean interval from `arrival_timestamp` to `service_started_at`, in minutes, for in-progress and completed tokens with valid timestamps. Waiting/called tokens, missing timestamps, malformed timestamps, and negative intervals are excluded and reported separately. An empty valid sample is shown as **No valid data**, not as a zero-minute average.
 
-### 2.4 Read Waiting-Time Analytics
+## 3. Admin Workspace
 
-Average waiting time is the mean interval from `arrival_timestamp` to `service_started_at`, in minutes, for `S5_IN_PROGRESS` and `S6_COMPLETED` tokens with valid timestamps. Waiting/called tokens, missing timestamps, malformed timestamps, and negative intervals are excluded and reported separately. An empty valid sample is shown as **No valid data**, not as a zero-minute average.
+### 3.1 Dashboard and Queue
 
-## 3. Staff Counter Console
+The dashboard uses live API data for token totals, queue and counter status, valid average waiting time, and utilization. **Queue Management** lists active patient tokens; completed tokens are excluded from active queue information.
 
-### 3.1 View the Counter Queue
+Staff can view service and counter configuration but cannot create or edit it. Administrators can manage service names, categories and stage-duration estimates, as well as counter names, availability and supported services. Duplicate names are rejected.
 
-1. Sign in as Counter Staff.
-2. Select the authorized counter.
-3. Review the waiting list, token stage, priority, and estimated service time.
-4. Confirm that the counter is marked available before calling a token.
+### 3.2 Counter Console
 
-The queue is ordered by effective scheduling priority and arrival timestamp. Do not manually bypass a token unless a hold, transfer, or administrative instruction is recorded.
+The supported lifecycle is:
 
-### 3.2 Call the Next Token
+1. **Call Next** assigns the next eligible waiting token to an open counter.
+2. **Start Service** moves the called token into service.
+3. **Complete Service** completes the active token and clears its active ETA and route.
 
-1. Select **Call Next**.
-2. Confirm the token identity and appointment/service details.
-3. Select **Start Service**.
-4. The token moves from \(S_4(c_i)\), counter assigned, to \(S_5(c_i)\), service in progress.
-5. The console records the staff action and timestamp.
+The API rejects invalid transitions and prevents multiple active tokens at one counter. **Call Next** is unavailable when there is no eligible token to call. Administrators cannot close a counter with a current or waiting token, or remove support for a service used by one of those tokens; finish the current work and process the queue first.
 
-If the token is missing or the counter is unavailable, stop and report the error; do not retry an uncertain mutation repeatedly.
+## 4. AI Search and Graph Visualizer
 
-### 3.3 Advance Service Stages
+The graph represents a shared diagnostic workflow with two processing alternatives:
 
-Use the stage control only after the current stage has actually finished:
+- **Manual bench analysis:** fewer transitions, with a longer instructional processing estimate.
+- **Automated analyzer:** analyzer intake followed by automated analysis, with a shorter instructional duration but more transitions.
 
-1. **Registration:** select **Complete Registration**.
-2. **Sample Collection:** perform and record collection, then select **Complete Sample Collection**.
-3. **Report Collection:** provide or verify the report, then select **Complete Report Collection**.
-4. **Service Completion:** select **Complete Service**.
+Both routes share registration, sample collection, result validation, report collection, and completion. Configured service durations contribute to the common stages; manual/automated processing and validation weights are explicit academic estimates, not measured laboratory data or equipment-availability checks. BFS minimizes transitions and may therefore choose the manual path; UCS and A* minimize the modeled duration and choose the cheaper automated route for the default estimates. Route search is separate from counter assignment and does not determine actual patient handling.
 
-The normal state progression is:
+1. Select a service, start state, goal state and trace algorithm (`BFS`, `UCS` or `A*`).
+2. Use **Explore** or **Step Forward** to inspect the returned execution trace. **Play/Pause**, **Step Back**, **Reset**, the speed slider, zoom and **Fit** control the visualization.
+3. The graph, trace panel, highlighted edges and comparison results use the same API search results. The A* trace displays \(g(n)\), \(h(n)\), and \(f(n)=g(n)+h(n)\), including open-set scores. The heuristic is the minimum estimated remaining route cost to the selected goal.
+4. An unreachable goal displays **No valid route found**. The unsuccessful search trace can still be stepped through.
 
-$$
-S_4(c_i)\rightarrow S_5(c_i)\rightarrow S_6.
-$$
+BFS explores by edge count and does not optimize the displayed weighted cost. UCS expands by cumulative path cost. A* uses accumulated cost plus its heuristic. The workflow is intentionally linear; this gives all three algorithms the same route when the selected goal is reachable.
 
-The stage labels inside \(S_5\) are `Registration`, `Sample Collection`, and `Report Collection`. Each transition creates an immutable service-audit event. Invalid order, unauthorized counter access, or completion of a held token is rejected.
+## 5. Data Structures Visualizer
 
-### 3.4 Hold, Resume, and Transfer
+The four tabs execute operations against the backend's manually implemented structures in a per-user, in-memory playground. Playground actions do not alter operational tokens, queues, counters or SQLite records. This is intentionally a disposable academic scratch space, so its state resets when the backend process restarts; it is not saved to SQLite.
 
-1. Select **Hold** when service cannot continue.
-2. Add the operational reason required by local procedure.
-3. Select **Resume** when the same counter can continue.
-4. Select **Transfer** only when another counter is available and the token is eligible.
-5. Confirm the destination counter and the transfer event.
+- **Array:** insert, delete, search, update and traverse.
+- **Linked List:** insert at the beginning, end or a position; delete, search and traverse.
+- **Priority Queue:** enqueue, dequeue, peek, update priority and display. The manual binary min-heap orders entries by priority, arrival time and token ID for deterministic ties.
+- **BST:** insert, search, delete, and inorder, preorder or postorder traversal.
 
-Never create a second active queue entry manually. The system must remove the source assignment and create the destination assignment atomically.
+Each operation returns an updated visualization, result and relevant time complexity. The priority chosen in this academic playground is sample data and does not let customers elevate their live booking priority.
 
-## 4. Admin & AI Inspector Console
+## 6. Limitations
 
-### 4.1 Toggle Counter Status
-
-1. Sign in as Administrator.
-2. Open **Counter Management**.
-3. Select Counter 1, Counter 2, or Counter 3.
-4. Toggle **Available** or **Unavailable**.
-5. Confirm the change.
-
-Unavailable counters are excluded from new assignment routes. Existing active service remains visible and must be completed or transferred according to policy.
-
-### 4.2 Compare BFS, UCS, and A*
-
-1. Open **AI Inspector > Graph Visualizer**.
-2. Select a token or enter a source state and goal state.
-3. Select `BFS`, `UCS`, or `A*`.
-4. Select **Run Search**.
-5. Compare the returned route, path cost, expanded nodes, and counter branch.
-
-Interpret results as follows:
-
-- **BFS** minimizes edge count and ignores unequal edge weights.
-- **UCS** minimizes accumulated path cost.
-- **A\*** minimizes accumulated cost using \(f(n)=g(n)+h(n)\) when the heuristic is admissible and consistent.
-
-The visualizer is an inspection tool. It does not change a live assignment unless the administrator confirms the assignment action.
-
-### 4.3 Use the Data Structures Visualizer
-
-Open **DS Visualizer** and select:
-
-- **Array:** insert, delete, search, update, and traverse.
-- **Linked List:** insert at the beginning, end, or position; delete, search, and traverse.
-- **Priority Queue:** enqueue, dequeue, peek, update priority, and display.
-- **Binary Search Tree:** insert, search, delete, and run inorder, preorder, or postorder traversals.
-
-These operations use the manual backend data-structure classes in an isolated in-memory playground. They do not inspect or mutate operational tokens, queues, counters, or SQLite records; playground contents reset when the backend process restarts.
-
-## 5. Safe Operating Rules
-
-- Do not refresh or close the browser while a mutation is showing an indeterminate result; check token status first.
-- Do not edit SQLite directly during service.
-- Protect customer information when taking screenshots.
-- Report incorrect ETA, duplicate tokens, invalid stage transitions, or missing audit events with the token and timestamp.
+- The application simulates one diagnostic laboratory and has no appointment time-slot verification.
+- Appointment verification and appointment-based priority are unsupported until a trusted appointment source and a staff verification workflow exist.
+- The route graph's manual/automated processing weights are instructional estimates, not operational analyzer data; route search does not allocate counters.
+- Counter assignment is a deterministic workload heuristic, not a globally optimal scheduling algorithm.
+- The DS playground is intentionally ephemeral and in-memory; its operations are demonstrations, not persistent customer data.
+- Waiting estimates are estimates and depend on the current queue and configured service durations.

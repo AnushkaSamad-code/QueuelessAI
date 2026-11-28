@@ -2,13 +2,13 @@
 
 ## Abstract
 
-QueueLess AI is a simulated diagnostic-laboratory platform that combines appointment booking, tokenized queues, three parallel service counters, custom data structures, and graph-search algorithms. The system models a token from appointment through registration, sample collection, report collection, and service completion. A FastAPI gateway coordinates a React interface, SQLite persistence, a counter-aware service graph, and manually implemented `TokenArray`, `ServiceLinkedList`, `SchedulingPriorityQueue`, and `TokenBST` structures. BFS, UCS, and A* are implemented as distinct routing strategies. The design emphasizes deterministic state transitions, anti-starvation aging, admissible heuristic search, restart recovery, and role-specific operation.
+QueueLess AI is a simulated diagnostic-laboratory platform that combines patient booking, tokenized queues, service counters, custom data structures, and graph-search algorithms. A FastAPI gateway coordinates a React application with an Admin Workspace shared by administrators and staff, and a separate Customer Portal. SQLite persists operational records; the AI visualizer compares manual-bench and automated-analyzer routes on a weighted workflow graph. Counter assignment is a separate rule-based workload decision. BFS, UCS, and A* are implemented over the same graph, and four manual structures support the application and its isolated educational playground.
 
 ## 1. Introduction
 
 Walk-in diagnostic laboratories must coordinate variable arrival times, fixed service stages, and limited counter capacity. Informal queues provide weak ordering and little operational evidence. QueueLess AI addresses this problem as an applied Artificial Intelligence and Data Structures project rather than as a clinical decision system. Its Version 1.0 domain is a controlled laboratory simulation with exactly three service counters.
 
-The project objectives are to provide a valid token workflow, compare search strategies on a weighted service graph, demonstrate manual data-structure implementation, preserve state in SQLite, and expose measurable queue and counter behavior to customers, staff, and administrators.
+The project objectives are to provide a token workflow, demonstrate BFS/UCS/A* on a weighted service graph, demonstrate manual data-structure operations, preserve operational state in SQLite, and expose queue and counter information to customers, staff, and administrators.
 
 ## 2. Literature and Background Context
 
@@ -23,21 +23,23 @@ QueueLess AI applies these concepts to a bounded service workflow. It does not c
 
 ## 3. System Design
 
-The system has four tiers:
+The system has four logical tiers:
 
-- **Presentation:** React, Vite, and Tailwind CSS portals for customers, staff, and administrators.
+- **Presentation:** React and Vite with a Customer Portal and one role-aware Admin Workspace shared by staff and administrators.
 - **REST gateway:** FastAPI validation, authentication, role authorization, service orchestration, and JSON responses.
-- **AI engine:** counter-aware graph construction, BFS, UCS, A*, heuristic calculation, and fairness policy.
-- **Data and persistence:** four custom runtime structures, SQLite repositories, schema constraints, and audit logs.
+- **AI engine:** the weighted diagnostic workflow graph, BFS, UCS, A*, admissible shortest-remaining-cost heuristic, and a separate counter-assignment routine.
+- **Data and persistence:** four manual runtime structures, SQLite persistence, and isolated in-memory DS playgrounds.
 
-The central state transition is:
+The implemented token lifecycle is:
 
 $$
-S_1\rightarrow S_2\rightarrow S_3\rightarrow S_4(c_i)
-\rightarrow S_5(c_i)\rightarrow S_6.
+S_3\text{ (Waiting)}
+\rightarrow S_4\text{ (Counter Assigned)}
+\rightarrow S_5\text{ (In Progress)}
+\rightarrow S_6\text{ (Completed)}.
 $$
 
-Service stages within \(S_5\) are ordered as Registration, Sample Collection, and Report Collection. All state-changing operations are validated at the gateway and persisted with an audit event.
+Registration, Sample Collection, and Report Collection are graph stages used for route search; they are not separate counter-console lifecycle transitions in the current UI. The API validates supported lifecycle actions and persists operational token changes.
 
 ## 4. Data Structures and AI Implementation Highlights
 
@@ -52,55 +54,47 @@ Core operations are manually implemented; built-in Python containers are not use
 
 ### AI Algorithms
 
-The service graph uses non-negative weighted transitions. BFS provides a minimum-hop baseline. UCS returns the least cumulative-cost route. A* uses:
+The route graph shares registration, sample collection, result validation, report collection, and completion states. It branches into a manual-bench process and a longer-in-transitions automated-analyzer process. The service record supplies registration, sample-collection, and report-collection estimates. The graph explicitly models manual analysis at 12 minutes, analyzer intake at 2 minutes, automated analysis at 5 minutes, and result validation at 1 minute. These branch weights are instructional assumptions, not measured laboratory timings or equipment-availability data.
+
+BFS provides a minimum-edge-count baseline; its reported path cost does not affect its traversal order. With the default estimates, BFS returns the five-transition manual path at 29 minutes, while UCS and A* return the six-transition automated path at 24 minutes. UCS expands by cumulative path cost. A* uses:
 
 $$
 f(n)=g(n)+h(n),
 \qquad
-h(n)=\sum_{k\in\text{remaining stages}}
-\min_iD_{\text{service}}(k,c_i).
+h(n)=\text{minimum non-negative estimated cost from }n\text{ to the selected goal}.
 $$
 
-The heuristic is admissible because every remaining stage must be serviced and the minimum duration is no greater than the duration at the selected counter. It is consistent when each edge cost includes the completed stage duration plus non-negative waiting and transition costs.
+The heuristic is computed by a reverse shortest-path pass over the actual graph, is zero at the selected goal, and is admissible and consistent for non-negative edge costs. If no path exists, the estimate is zero and the search returns no route with its actual trace.
 
-## 5. Comparative Performance Evaluation
+### Counter Allocation Policy
 
-### 5.1 Evaluation Protocol
+Counter allocation is not part of graph search. The rule-based allocator filters to OPEN counters that explicitly support the requested service, then minimizes the configured-duration estimate for current and waiting tokens plus the new service's configured duration. Ties are resolved by workload and counter ID. It does not account for remaining work on an active token, predict future arrivals, or use learned data, so it is not a globally optimal scheduler. Counters cannot be closed or made incompatible with their current or waiting tokens.
 
-The comparison uses identical seeded workloads for both policies:
+### Appointment and Playground Scope
 
-1. Generate a fixed set of appointments and walk-ins.
-2. Use the same three counters, service durations, arrival timestamps, and stage transitions.
-3. Run FCFS with counter assignment based only on queue order.
-4. Run AI-optimized routing with counter-aware weights and aging.
-5. Record average wait time, counter utilization, utilization variance, nodes expanded, route cost, throughput, and completed-token count.
-6. Repeat with increasing queue sizes and report median and p95 values.
+The current data model has no appointment table, trusted appointment source, or staff verification workflow. Public booking accepts STANDARD only, rejects client-supplied elevated priority and appointment-verification fields, and legacy APPOINTMENT labels are normalized to STANDARD. Appointment verification and appointment-based priority remain unsupported; no verification records are fabricated.
 
-### 5.2 Metrics
+The DS playground is isolated per authenticated user in backend memory. It deliberately does not persist because it is an educational scratch space that does not alter operational data; its state resets when the backend process restarts. SQLite schema and existing operational records are not changed by the playground.
+
+## 5. Implemented Metrics and Evaluation Scope
 
 | Metric | Definition |
 |---|---|
-| Average wait time | \(\frac{1}{N}\sum_{j=1}^{N}(t_{\text{service},j}-t_{\text{arrival},j})\). |
-| Counter utilization | Busy service minutes divided by available counter minutes. |
-| Utilization variance | Population variance of the three counter utilization ratios. |
-| Nodes expanded | Number of graph nodes removed from the search frontier before route completion. |
-| Route cost | Sum of waiting, service, and transition costs on the selected route. |
+| Average waiting time | Mean valid `service_started_at - arrival_timestamp` for in-progress and completed records, in minutes. Missing, malformed, negative, and ineligible records are excluded and counted. |
+| Counter utilization | Percentage of currently open counters that are busy now; this is a live snapshot, not historical busy minutes divided by available minutes. |
+| Nodes expanded | Number of valid graph states expanded before the goal is reached, as returned by each search. |
+| Route cost | Sum of service-duration and explicit instructional branch weights along the returned route. |
 
-### 5.3 Expected Comparative Behavior
-
-| Measure | FCFS baseline | AI-optimized routing | Interpretation |
-|---|---|---|---|
-| Average wait time | Queue-order dependent | Uses duration, availability, and aging | AI should reduce avoidable delay when counters have unequal load or service times. |
-| Counter utilization variance | Can be high when work is assigned sequentially | Assignment considers all available counters | Lower variance indicates better workload balance. |
-| Nodes expanded | Not applicable to routing, or one fixed branch | Reported for BFS, UCS, and A* | A* should expand no more nodes than UCS on the same consistent heuristic in the tested graph, subject to tie-breaking. |
-| Starvation risk | Low for strict FIFO but inflexible | Controlled by 15-minute aging | Aging preserves fairness while allowing cost-aware scheduling. |
-
-No empirical timing or utilization value is asserted without an executed seeded benchmark. The release report must attach the raw pytest/benchmark output and environment details before presenting numeric claims.
+The test suite checks known waiting-time intervals, invalid-data exclusions, counter assignment compatibility, and search results. The project does not currently include an executed seeded FCFS-versus-AI throughput or utilization benchmark, so no comparative performance improvement is claimed.
 
 ## 6. Limitations
 
 - Version 1.0 models one laboratory and exactly three counters.
 - Service durations are estimates, not instrument telemetry.
+- Manual/automated route weights are educational estimates, not operational route selection or live analyzer availability.
+- Appointment time-slot verification and appointment-based priority are unsupported until a trusted record source and review workflow exist.
+- Counter assignment is a transparent rule-based heuristic, not a proof of globally optimal allocation.
+- The DS playground does not retain state across backend restarts.
 - SQLite is suitable for the local academic deployment but not a demonstrated multi-site production database.
 - The system does not diagnose illness, interpret specimens, issue medical advice, or integrate with an electronic health record.
 - A* quality depends on the graph and heuristic assumptions; invalid or stale duration data can reduce decision quality.
@@ -120,4 +114,4 @@ Each extension requires a revised SRS, migration plan, threat model, and regress
 
 ## 8. Conclusion
 
-QueueLess AI presents a complete academic architecture for appointment and service optimization in a simulated diagnostic laboratory. Its contribution is the integration of explicit state-space formulation, weighted graph search, manually implemented data structures, role-based operations, and durable audit-backed state. FCFS remains a necessary baseline, while UCS and A* provide principled cost-aware alternatives and aging prevents indefinite waiting. The system is ready for controlled demonstration and further FYP validation once benchmark and UI evidence are collected.
+QueueLess AI provides an integrated academic demonstration of patient token operations, role-based access, waiting-time analytics, four manual data structures, and three graph-search algorithms. The workflow now contrasts a shorter manual route against a lower-cost automated route so BFS, UCS, and A* exhibit their different objectives. The route weights are instructional assumptions, not clinical or operational recommendations. Appointment verification, data-driven route weights, globally optimized counter scheduling, persistent DS playground state, and comparative load benchmarks remain future work.

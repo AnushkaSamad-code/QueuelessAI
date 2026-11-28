@@ -333,7 +333,7 @@ function App() {
 
         <main className="page-content">
           <div className="page-heading">
-            <div><div className="eyebrow">QUEUELESS AI / {currentTitle.toUpperCase()}</div><h1>{currentTitle}</h1><p>{pageDescription(view)}</p></div>
+            <div><div className="eyebrow">QUEUELESS AI / {currentTitle.toUpperCase()}</div><h1>{currentTitle}</h1><p>{view === "Services & Counters" && user?.role === "STAFF" ? "View configured services and counter availability. Configuration changes are restricted to administrators." : pageDescription(view)}</p></div>
             <div className="heading-meta"><span className="live-indicator"><span className="status-dot status-dot-live" />LIVE DATA</span><span className="meta-divider" /><span>Auto-refresh · 7 sec</span></div>
           </div>
           {apiError && <Alert kind="error" message={apiError} onDismiss={() => setApiError("")} />}
@@ -343,7 +343,7 @@ function App() {
           {view === "Customer Booking" && <BookingWorkspace services={services} onNotice={setNotice} onError={setApiError} onRefresh={refreshOperations} />}
           {view === "Counter Console" && <CounterConsole snapshot={snapshot} services={services} loading={loading} onAction={(counter, action) => void runCounterAction(counter, action)} />}
           {view === "Queue Management" && <QueueManagement snapshot={snapshot} services={services} />}
-          {view === "Services & Counters" && <ServicesCounters services={services} counters={snapshot?.counters ?? []} onSaved={onConfigurationSaved} onError={setApiError} />}
+          {view === "Services & Counters" && <ServicesCounters services={services} counters={snapshot?.counters ?? []} canManage={user?.role === "ADMIN"} onSaved={onConfigurationSaved} onError={setApiError} />}
           {view === "AI Search & Graph Visualizer" && <GraphVisualizer services={services} />}
           {view === "DS Visualizer" && <DSVisualizer />}
           {view === "Reports & Analytics" && <ReportsPage report={report} loading={!report} />}
@@ -404,6 +404,7 @@ function CustomerPortal({
   theme: Theme;
   onToggleTheme: () => void;
 }) {
+  const [profileOpen, setProfileOpen] = useState(false);
   if (authOpen) {
     return <AuthPage onAuthenticated={onAuthenticated} onContinueAsGuest={onCloseAuth} />;
   }
@@ -413,11 +414,12 @@ function CustomerPortal({
         <a className="customer-brand" href="/" aria-label="QueueLess home"><span className="brand-mark"><span /><span /><span /><span /></span><span><strong>QueueLess</strong><small>DIAGNOSTIC CARE</small></span></a>
         <div className="customer-header-actions">
           <button className="icon-button" onClick={onToggleTheme} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}><Icon name={theme === "dark" ? "sun" : "moon"} /></button>
-          {user ? <button className="button button-secondary button-small" onClick={onSignOut}>Sign out</button> : <button className="button button-secondary button-small" onClick={onOpenAuth}>Login / Sign Up</button>}
+          {user ? <><button className="button button-secondary button-small" aria-expanded={profileOpen} onClick={() => setProfileOpen((open) => !open)}>Profile</button><button className="button button-secondary button-small" onClick={onSignOut}>Sign out</button></> : <button className="button button-secondary button-small" onClick={onOpenAuth}>Login / Sign Up</button>}
         </div>
       </header>
       <main className="customer-content">
         <div className="customer-welcome"><div className="eyebrow">YOUR DIAGNOSTIC VISIT</div><h1>{user ? `Welcome, ${user.full_name.split(" ")[0]}` : "Your diagnostic visit, simplified."}</h1><p>Book a service, receive your digital token, and follow your estimated wait from one place.</p></div>
+        {profileOpen && user && <section className="panel profile-workspace customer-profile-workspace"><PanelHeading eyebrow="CUSTOMER ACCOUNT" title="Profile" detail="Your account details are used only for your signed-in identity." icon="users" /><div className="profile-details"><div className="profile-detail"><span>Full name</span><strong>{user.full_name}</strong></div><div className="profile-detail"><span>Email</span><strong>{user.email}</strong></div><div className="profile-detail"><span>Account type</span><strong className="role-badge">Customer</strong></div></div></section>}
         {error && <Alert kind="error" message={error} />}
         {notice && <Alert kind="success" message={notice} onDismiss={onDismissNotice} />}
         <BookingWorkspace services={services} customerMode onNotice={() => {}} onError={() => {}} onRefresh={async () => {}} loadingServices={loading} />
@@ -568,7 +570,9 @@ function BookingWorkspace({
       setTokenResult(nextToken);
       setTokenQuery(response.token.token_id);
       setCustomerName("");
-      onNotice(`Booking confirmed. Your token is ${response.token.token_id}.`);
+      onNotice(
+        `Booking confirmed. Your token is ${response.token.token_id}. Counter ${response.recommendation.counter_id} was selected from open compatible counters using estimated current and waiting workload.`,
+      );
       await onRefresh();
     } catch (error) {
       const message = errorText(error);
@@ -710,13 +714,14 @@ function CounterConsole({ snapshot, services, loading, onAction }: { snapshot: S
           const busy = counter.status !== "OPEN";
           const action: "call" | "start" | "complete" | null = active?.status === "S4_COUNTER_ASSIGNED" ? "start" : active?.status === "S5_IN_PROGRESS" ? "complete" : !active && waiting.length ? "call" : null;
           const label = action === "call" ? "Call Next" : action === "start" ? "Start Service (S4 → S5)" : action === "complete" ? "Complete Service (S5 → S6)" : counter.status === "CLOSED" ? "Counter closed" : "Queue clear";
+          const actionHint = counter.status !== "OPEN" ? "This counter is closed; lifecycle actions are unavailable." : active?.status === "S4_COUNTER_ASSIGNED" ? "Start the called token's service." : active?.status === "S5_IN_PROGRESS" ? "Complete the in-progress service." : waiting.length ? "Call the next scheduled token." : "No eligible waiting token is queued, so Call Next is unavailable.";
           return (
             <section className="panel counter-card" key={counter.counter_id}>
               <div className="counter-card-heading"><div className="counter-number">{counter.counter_id.padStart(2, "0")}</div><div className="counter-card-title"><strong>{counter.name}</strong><span><span className={`status-dot ${counter.status === "OPEN" ? "status-dot-live" : ""}`} />{counter.status}</span></div><span className="counter-queue-count">{waiting.length} waiting</span></div>
               <div className="current-service"><div className="current-label"><span className="panel-eyebrow">{active ? "CURRENT TOKEN" : "NOW SERVING"}</span></div>{active ? <div className="active-token-card"><div><span className="token-caption">{active.token_id}</span><strong>{active.customer_name}</strong></div><div><span>{serviceName(active.service_id, services)}</span></div><StatusBadge status={active.status} /></div> : <div className="no-active-token"><span className="empty-dot" /><span>No token called</span></div>}</div>
               <div className="counter-queue"><div className="queue-heading"><span>UP NEXT</span><span>{waiting.length} {waiting.length === 1 ? "patient" : "patients"}</span></div>{waiting.length ? <div className="queue-list">{waiting.slice(0, 4).map((token, index) => <div className="queue-row" key={token.token_id}><span className="queue-position">{String(index + 1).padStart(2, "0")}</span><span className="queue-patient"><strong>{token.token_id}</strong><span>{token.customer_name}</span></span><span className={`priority-mark priority-${token.priority_level.toLowerCase()}`}>{token.priority_level}</span></div>)}</div> : <div className="queue-empty">Queue is clear</div>}</div>
               <button className={`button ${action === "call" || action === "start" || action === "complete" ? "button-primary" : "button-secondary"} counter-action`} disabled={!action || busy} onClick={() => action && onAction(counter, action)}>{label}{action && <Icon name="arrow-right" size={16} />}</button>
-              <p className="counter-action-hint">{active?.status === "S4_COUNTER_ASSIGNED" ? "Start the called token's service." : active?.status === "S5_IN_PROGRESS" ? "Complete the in-progress service." : "Call the next scheduled token."}</p>
+              <p className="counter-action-hint">{actionHint}</p>
             </section>
           );
         })}
@@ -735,7 +740,7 @@ function QueueManagement({ snapshot, services }: { snapshot: StateSnapshot | nul
   return <section className="panel queue-management"><PanelHeading eyebrow="ACTIVE QUEUE" title="Queue management" detail="Search waiting, called, and in-progress patient tokens." icon="bars" /><input className="text-input queue-filter" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter by token, patient, or status" /><TokenTable tokens={tokens} services={services} /></section>;
 }
 
-function ServicesCounters({ services, counters, onSaved, onError }: { services: Service[]; counters: Counter[]; onSaved: (message: string) => Promise<void>; onError: (message: string) => void }) {
+function ServicesCounters({ services, counters, canManage, onSaved, onError }: { services: Service[]; counters: Counter[]; canManage: boolean; onSaved: (message: string) => Promise<void>; onError: (message: string) => void }) {
   const [mode, setMode] = useState<"add" | "edit">("add");
   const [serviceId, setServiceId] = useState("");
   const [serviceNameValue, setServiceNameValue] = useState("");
@@ -766,6 +771,25 @@ function ServicesCounters({ services, counters, onSaved, onError }: { services: 
       setSupportedServices(services.map((service) => service.service_id));
     }
   }, [selectedCounter, services, supportedServices.length]);
+
+  if (!canManage) {
+    return (
+      <div className="management-grid">
+        <section className="panel management-panel">
+          <PanelHeading eyebrow="DIAGNOSTIC CATALOG" title="Available services" detail="Service details and estimated stage durations. Configuration changes are restricted to administrators." icon="beaker" />
+          <div className="configuration-list">
+            {services.length ? services.map((service) => <div className="configuration-row configuration-row-static" key={service.service_id}><span><strong>{service.name}</strong><small>{service.service_id} · {service.category}</small></span><span>{service.duration}</span></div>) : <div className="empty-state-compact">No services are configured.</div>}
+          </div>
+        </section>
+        <section className="panel management-panel">
+          <PanelHeading eyebrow="SERVICE FLOOR" title="Counter information" detail="Counter availability and supported services." icon="users" />
+          <div className="configuration-list">
+            {counters.length ? counters.map((counter) => <div className="configuration-row configuration-row-static" key={counter.counter_id}><span><strong>{counter.name}</strong><small>{(counter.supported_services ?? []).map((id) => serviceName(id, services)).join(", ") || "No supported services"}</small></span><StatusBadge status={counter.status} /></div>) : <div className="empty-state-compact">No counters are configured.</div>}
+          </div>
+        </section>
+      </div>
+    );
+  }
 
   function loadService(value: string) {
     setServiceId(value);

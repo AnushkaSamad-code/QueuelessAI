@@ -1,32 +1,32 @@
 # QueueLess AI
 
-**Intelligent Appointment, Queue & Service Optimization Platform**
+**Intelligent Appointment, Queue Management & Service Optimization System**
 
-QueueLess AI is a full-stack appointment and queue-management system for simulated diagnostic laboratory workflows. Version 1.0 manages three parallel service counters, generates alphanumeric tokens in the `Q101`-`Q999` range, and applies data-structure and search algorithms to distribute customers and move them through laboratory stages.
+QueueLess AI is a full-stack patient booking and queue-management system for a simulated diagnostic laboratory. It creates sequential digital tokens, manages waiting and counter lifecycle actions, and demonstrates manual data structures and graph search.
 
-The system separates customer-facing booking and token status functions from counter operations and administrative oversight. It maintains durable queue state in SQLite and exposes a deterministic FastAPI backend to a responsive React interface.
+The application has two user-facing panels: a Customer Portal and one Admin Workspace shared by administrators and staff. SQLite persists operational records; API role checks protect staff operations and administrator-only service/counter configuration.
 
 ## Key Capabilities
 
-- Appointment booking with service selection and time-slot validation
-- Sequential token assignment from `Q101` through `Q999`
-- Custom queue, heap, and routing-data structures
-- Breadth-first search, uniform-cost search, and $A^*$ laboratory routing
-- Fair counter assignment with waiting-time aging
-- Staff-controlled stage transitions across registration, testing, and report stages
-- Real-time token status and estimated waiting information
-- Administrator dashboards for throughput, utilization, wait time, and queue length
-- Persistent queue state and controlled recovery after backend restarts
-- Responsive, keyboard-accessible web interface conforming to WCAG AA targets
+- Public patient booking with diagnostic service selection; unverified appointment dates and times are not accepted
+- Sequential token generation and token status tracking, including estimated wait while waiting
+- Counter lifecycle: Call Next, Start Service, Complete Service
+- Manual Array, Linked List, Priority Queue, and BST implementations, with an isolated interactive backend playground
+- BFS, UCS, and A* search on a weighted workflow with manual-bench and automated-analyzer alternatives
+- Rule-based counter assignment by projected finish time, using open compatible counters and current/waiting workload; separate from route search
+- STANDARD priority for public bookings; appointment-based priority is disabled because no verification workflow exists
+- Dashboard and analytics backed by operational data, including waiting-time data-quality counts
+- Persistent operational state in SQLite and shared light/dark theme preference
+- Per-user DS playground state is intentionally in-memory and resets when the backend restarts
 
 ## System Architecture
 
-The React and Vite frontend communicates with FastAPI over JSON HTTP endpoints. The API layer validates requests, applies role permissions, and coordinates appointment, queue, routing, and analytics services. The data structure layer provides heap, queue, and graph operations used by assignment and routing logic. The AI layer implements admissible $A^*$ routing and alternative search strategies. SQLite is the persistent store for Version 1.0.
+The React and Vite frontend communicates with FastAPI over JSON HTTP endpoints. The API layer validates requests, authenticates users, enforces role permissions, coordinates queue lifecycle actions, and serves reports and isolated DS playground operations. The four manual structures support operational state or educational demonstrations. BFS, UCS, and A* search a weighted diagnostic workflow with manual-bench and automated-analyzer alternatives; counter assignment is a separate rule-based workload decision. SQLite stores operational records.
 
 ```text
-React UI -> FastAPI routes -> application services -> custom data structures / AI algorithms
-                                         |
-                                      SQLite
+Customer Portal / Admin Workspace -> FastAPI routes
+                                  -> role-checked operations and AI/DS APIs
+                                  -> manual data structures / SQLite
 ```
 
 ## Technology Stack
@@ -72,25 +72,14 @@ Commit history must not claim work that was not performed. Co-author trailers ar
 queueless-ai/
 ├── README.md
 ├── backend/
-│   ├── ai/
-│   ├── api/
-│   ├── data/
-│   ├── ds/
-│   └── tests/
+│   ├── ai/       # BFS, UCS, A*, graph model, separate counter assignment
+│   ├── api/      # FastAPI routes, authentication, persistence
+│   ├── data/     # SQLite database and diagnostic seed data
+│   ├── ds/       # Four manual structures and isolated DS playground
+│   └── tests/    # Algorithm, API, lifecycle, DS, and analytics tests
 ├── frontend/
-└── docs/
-    ├── 01_Project_Proposal.md
-    ├── 02_SRS_Requirements.md
-    ├── 03_System_Design.md
-    ├── 04_AI_Algorithms.md
-    ├── 05_Data_Structures.md
-    ├── 06_API_Specification.md
-    ├── 07_Database_Schema.md
-    ├── 08_Test_Plan.md
-    ├── 09_UI_UX_Specification.md
-    ├── 10_User_Manual.md
-    ├── 11_Deployment_Guide.md
-    └── 12_Project_Report.md
+│   └── src/      # Shared Admin Workspace, Customer Portal, graph visualizer
+└── docs/         # Proposal, requirements, design, testing, manual, and report
 ```
 
 ## Local Setup
@@ -107,7 +96,7 @@ queueless-ai/
 cd backend
 python -m venv .venv
 .venv\Scripts\Activate.ps1
-pip install fastapi uvicorn aiosqlite
+pip install -r requirements.txt
 uvicorn api.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
@@ -133,23 +122,35 @@ Version 1.0 uses SQLite in `backend/data/queueless.db`. Schema initialization mu
 ### Demo accounts and workspaces
 
 The customer portal is available to guests and signed-in customers. Staff and Admin
-accounts unlock the Operations + Academic Demo Workspace; backend endpoints for
-operational state, counter workflows, reports, and academic visualizers enforce the
-same role boundary.
+accounts share the Admin Workspace. Both roles can use permitted operations and
+academic features; service and counter configuration writes require the Admin role.
+Development demo logins are provided by the sign-in screen and seed configuration;
+do not reuse them outside a local demonstration.
 
-| Role | Email | Password |
-| --- | --- | --- |
-| Admin | `admin@queueless.ai` | `admin123` |
-| Staff | `staff@queueless.ai` | `staff123` |
-| Customer | `patient@queueless.ai` | `patient123` |
+The AI Search page treats laboratory service-route search as Problem A. Its
+manual-bench and automated-analyzer branch costs are explicit instructional
+estimates, not measured service data or live equipment availability. BFS selects
+the route with fewer transitions; UCS and A* select the lower estimated duration.
+Counter assignment is a separate, rule-based policy: choose an open counter that
+supports the service with the lowest estimated workload from its current and
+waiting tokens plus the new service estimate, breaking ties by workload and
+counter ID. It is not a globally optimal or learned scheduler. Counters cannot
+be closed or made incompatible with their current or waiting tokens.
 
-The AI Search page treats the diagnostic stage route as Problem A and compares
-BFS, UCS, and A* on the selected service's stage-duration graph. Deterministic
-service-compatible counter assignment is Problem B and is not part of that graph.
-Counter operations use separate Call Next, Start Service (S4 → S5), and Complete
-Service (S5 → S6) actions.
+Public booking accepts only STANDARD priority. No appointment records, external
+appointment source, or staff verification workflow exists; legacy seeded
+APPOINTMENT labels are treated as STANDARD. The DS playground is a per-user
+educational scratch space held in backend memory. This persistence limitation is
+intentional: its operations do not change operational records, and the course
+demonstrates the four manual structures rather than durable playground history.
 
 ## Documentation Index
+
+Documents 01–10 contain the original proposal, requirements, design specifications,
+and test plan; they are not a claim that every specified future capability exists in
+the current application. This README, the [User Manual](docs/11_User_Manual.md), and
+the [Final Project Report](docs/12_Final_Project_Report.md) describe the verified
+implementation and its current limitations.
 
 1. [Project Proposal](docs/01_Project_Proposal.md)
 2. [Software Requirements Specification](docs/02_SRS_Requirements.md)
