@@ -1,5 +1,7 @@
 import type {
   AuthResponse,
+  Appointment,
+  CustomerAppointment,
   DSOperationResult,
   DSPlaygroundSnapshot,
   BookResponse,
@@ -117,6 +119,44 @@ export function getDSPlayground(): Promise<DSPlaygroundSnapshot> {
   return request<DSPlaygroundSnapshot>("/api/ds/playground");
 }
 
+export function getLiveDS(): Promise<DSPlaygroundSnapshot> {
+  return request<DSPlaygroundSnapshot>("/api/ds/live");
+}
+
+export function resetDSPlayground(): Promise<DSPlaygroundSnapshot> {
+  return request<DSPlaygroundSnapshot>("/api/ds/playground/reset", { method: "POST" });
+}
+
+export function getMyAppointments(): Promise<CustomerAppointment[]> {
+  return request<CustomerAppointment[]>("/api/me/appointments");
+}
+
+export function verifyAppointment(
+  tokenId: string,
+  appointmentCode: string,
+): Promise<{ token: Token; appointment: Appointment }> {
+  return request<{ token: Token; appointment: Appointment }>(
+    `/api/tokens/${encodeURIComponent(tokenId)}/verify`,
+    {
+    method: "POST",
+    body: JSON.stringify({ appointment_code: appointmentCode }),
+    },
+  );
+}
+
+export function escalateUrgency(
+  tokenId: string,
+  reason: string,
+): Promise<{ token: Token; audit: { reason: string; changed_at: string } }> {
+  return request<{ token: Token; audit: { reason: string; changed_at: string } }>(
+    `/api/tokens/${encodeURIComponent(tokenId)}/escalate`,
+    {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    },
+  );
+}
+
 export function operateDSArray(input: {
   operation: "insert" | "delete" | "search" | "update" | "traverse";
   value?: string;
@@ -180,6 +220,7 @@ export function getReports(): Promise<ReportSummary> {
 export function bookToken(input: {
   customer_name: string;
   service_id: string;
+  scheduled_at?: string;
 }): Promise<BookResponse> {
   return request<BookResponse>("/api/tokens/book", {
     method: "POST",

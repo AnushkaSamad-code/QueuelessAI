@@ -4559,3 +4559,196 @@ button:disabled {
     gap: 5px;
   }
 }
+
+.customer-appointments {
+  margin-bottom: 15px;
+}
+
+.customer-appointment-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.customer-appointment-card,
+.appointment-confirmation {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--surface-soft);
+}
+
+.customer-appointment-heading,
+.customer-appointment-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.customer-appointment-heading > div,
+.appointment-confirmation > div {
+  display: grid;
+  gap: 4px;
+}
+
+.customer-appointment-heading > div > span,
+.appointment-confirmation > div > span {
+  color: var(--text-muted);
+  font-size: 8px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+}
+
+.customer-appointment-heading > div > strong,
+.appointment-confirmation > div > strong {
+  color: var(--text);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.customer-appointment-meta {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  color: var(--text-muted);
+  font-size: 9px;
+}
+
+.customer-appointment-meta > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  background: var(--surface);
+}
+
+.customer-appointment-meta strong {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.appointment-confirmation {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  margin-top: 11px;
+}
+
+.appointment-confirmation small {
+  grid-column: 1 / -1;
+  color: var(--text-muted);
+  font-size: 9px;
+}
+
+.customer-appointments-empty {
+  margin-top: 12px;
+}
+
+.ds-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 13px;
+}
+
+.token-priority-actions {
+  display: flex;
+  min-width: 130px;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.appointment-verify,
+.urgency-escalation {
+  position: relative;
+}
+
+.appointment-verify form,
+.urgency-escalation form {
+  display: grid;
+  min-width: min(250px, 72vw);
+  gap: 7px;
+  margin-top: 7px;
+  padding: 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-raised);
+}
+
+.urgency-escalation summary {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.urgency-escalation textarea {
+  min-height: 64px;
+  resize: vertical;
+}
+
+.appointment-verified-label {
+  padding: 5px 7px;
+  border-radius: 5px;
+  background: var(--surface-soft);
+  color: var(--text-secondary);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.priority-standard {
+  border-color: var(--border-soft);
+  color: var(--text-muted);
+}
+
+.priority-urgent {
+  border-color: var(--focus);
+  background: var(--surface-soft);
+  color: var(--text);
+  font-weight: 650;
+}
+
+.badge-positive,
+.badge-complete {
+  color: var(--text-secondary);
+}
+
+@media (max-width: 700px) {
+  .customer-appointment-meta {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .token-priority-actions {
+    min-width: 110px;
+  }
+}
+
+@media (max-width: 420px) {
+  .customer-appointment-meta {
+    grid-template-columns: 1fr;
+  }
+
+  .appointment-confirmation {
+    grid-template-columns: 1fr;
+  }
+
+  .appointment-confirmation > .status-badge {
+    justify-self: start;
+  }
+
+  .appointment-confirmation small {
+    grid-column: 1;
+  }
+
+  .ds-header-actions .button {
+    width: 100%;
+  }
+}

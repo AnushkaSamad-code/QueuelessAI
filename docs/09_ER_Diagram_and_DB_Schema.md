@@ -1,5 +1,7 @@
 # QueueLess AI — ER Diagram and SQLite Schema
 
+The ER diagram and DDL below describe the original target model, not the current runtime schema. The application currently uses additive SQLite tables documented in Section 4; it does not migrate the entire database to this proposed schema.
+
 ## 1. Entity-Relationship Diagram
 
 ```mermaid
@@ -193,3 +195,52 @@ SQLite is the authoritative state store. Startup must complete schema migration 
 10. If a token references an unavailable counter, duplicate active token, missing service, or invalid status transition, fail startup explicitly and report the inconsistent records.
 
 Hydration is idempotent: clearing runtime structures and replaying the same ordered query results produces the same indexes and queue order. Mutating operations update SQLite and in-memory structures within one application transaction; a failed operation must not leave a structure partially updated.
+
+## 4. Current Runtime Additions
+
+The current FastAPI implementation adds the following tables with `CREATE TABLE IF NOT EXISTS`, preserving existing operational records:
+
+```sql
+CREATE TABLE IF NOT EXISTS appointments (
+    appointment_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    appointment_code TEXT NOT NULL UNIQUE,
+    token_id TEXT NOT NULL UNIQUE,
+    owner_user_id INTEGER,
+    scheduled_at TEXT,
+    status TEXT NOT NULL CHECK(
+        status IN ('BOOKED', 'VERIFIED', 'CANCELLED', 'WALK_IN')
+    ),
+    verified_by_user_id INTEGER,
+    verified_at TEXT,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(token_id) REFERENCES tokens(token_id),
+    FOREIGN KEY(owner_user_id) REFERENCES users(id) ON DELETE SET NULL,
+    FOREIGN KEY(verified_by_user_id) REFERENCES users(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_appointments_owner
+    ON appointments(owner_user_id, appointment_id);
+
+CREATE TABLE IF NOT EXISTS token_priority_audit (
+    audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_id TEXT NOT NULL,
+    old_priority TEXT NOT NULL,
+    new_priority TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    changed_by_user_id INTEGER NOT NULL,
+    changed_at TEXT NOT NULL,
+    FOREIGN KEY(token_id) REFERENCES tokens(token_id),
+    FOREIGN KEY(changed_by_user_id) REFERENCES users(id)
+);
+
+CREATE TABLE IF NOT EXISTS ds_playground_state (
+    user_id INTEGER PRIMARY KEY,
+    snapshot_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+```
+
+An appointment is linked to exactly one token. A scheduled appointment begins as `BOOKED`, becomes `VERIFIED` only through staff/admin arrival verification, and can be rejected if cancelled or already used. Walk-in bookings are recorded as `WALK_IN`. The appointment code is returned at booking and through the authenticated customer's appointment list; public token lookup does not disclose it.
+
+`token_priority_audit` records each authorized escalation to `URGENT`, including the previous priority, reason, actor, and timestamp. Playground snapshots contain validated JSON data only and are reconstructed into the manual structures for the owning user; they are not Python object serialization.

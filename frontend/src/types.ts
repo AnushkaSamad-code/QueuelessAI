@@ -1,6 +1,7 @@
-export type PriorityLevel = "STANDARD" | "APPOINTMENT" | "PRIORITY";
+export type PriorityLevel = "URGENT" | "APPOINTMENT" | "STANDARD";
 export type UserRole = "CUSTOMER" | "STAFF" | "ADMIN";
 export type Theme = "dark" | "light";
+export type AppointmentStatus = "BOOKED" | "VERIFIED" | "CANCELLED" | "WALK_IN" | "NOT_SCHEDULED";
 export type StaffView =
   | "Dashboard"
   | "Customer Booking"
@@ -38,6 +39,9 @@ export interface Token {
   updated_at: string;
   service_started_at?: string | null;
   completed_at?: string | null;
+  appointment_code?: string | null;
+  scheduled_at?: string | null;
+  appointment_status?: AppointmentStatus;
 }
 
 export interface Counter {
@@ -65,6 +69,7 @@ export interface StateSnapshot {
 
 export interface BookResponse {
   token: Token;
+  appointment: Appointment;
   recommendation: {
     counter_id: string;
     optimal_path: string[];
@@ -75,10 +80,35 @@ export interface BookResponse {
   };
 }
 
+export interface Appointment {
+  appointment_code: string;
+  token_id: string;
+  scheduled_at: string | null;
+  status: AppointmentStatus;
+  verified_at: string | null;
+}
+
+export interface TokenAppointment {
+  appointment_code?: string;
+  token_id: string;
+  scheduled_at: string | null;
+  status: AppointmentStatus;
+  verified_at: string | null;
+}
+
+export interface CustomerAppointment extends Appointment {
+  customer_name: string;
+  service_id: string;
+  token_status: string;
+  priority_level: PriorityLevel;
+  eta_min: number | null;
+}
+
 export interface TokenResponse {
   token: Token;
   optimal_path: string[];
   eta_min: number | null;
+  appointment: TokenAppointment | null;
 }
 
 export interface SearchResult {

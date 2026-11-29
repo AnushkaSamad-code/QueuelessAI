@@ -8,20 +8,21 @@ The application has two user-facing panels: a Customer Portal and one Admin Work
 
 ## Key Capabilities
 
-- Public patient booking with diagnostic service selection; unverified appointment dates and times are not accepted
+- Public patient booking with optional scheduled time slots, generated appointment codes, and digital tokens
 - Sequential token generation and token status tracking, including estimated wait while waiting
+- Staff-verified appointment arrival and audited staff/admin urgency escalation; public users cannot select priority
 - Counter lifecycle: Call Next, Start Service, Complete Service
-- Manual Array, Linked List, Priority Queue, and BST implementations, with an isolated interactive backend playground
+- Manual Array, Linked List, Priority Queue, and BST implementations, with a persistent, per-user playground
 - BFS, UCS, and A* search on a weighted workflow with manual-bench and automated-analyzer alternatives
 - Rule-based counter assignment by projected finish time, using open compatible counters and current/waiting workload; separate from route search
-- STANDARD priority for public bookings; appointment-based priority is disabled because no verification workflow exists
+- Deterministic live queue ordering: URGENT, verified APPOINTMENT, then STANDARD; arrival time and token ID break ties
 - Dashboard and analytics backed by operational data, including waiting-time data-quality counts
-- Persistent operational state in SQLite and shared light/dark theme preference
-- Per-user DS playground state is intentionally in-memory and resets when the backend restarts
+- Operational records, appointment verification/audit data, and DS playground snapshots persist in SQLite
+- One role-aware Admin/Staff Workspace and a separate Customer Portal with shared light/dark theme preference
 
 ## System Architecture
 
-The React and Vite frontend communicates with FastAPI over JSON HTTP endpoints. The API layer validates requests, authenticates users, enforces role permissions, coordinates queue lifecycle actions, and serves reports and isolated DS playground operations. The four manual structures support operational state or educational demonstrations. BFS, UCS, and A* search a weighted diagnostic workflow with manual-bench and automated-analyzer alternatives; counter assignment is a separate rule-based workload decision. SQLite stores operational records.
+The React and Vite frontend communicates with FastAPI over JSON HTTP endpoints. The API layer validates requests, authenticates users, enforces role permissions, coordinates queue lifecycle and appointment workflows, and serves reports and per-user DS playground operations. The four manual structures support operational state or educational demonstrations. BFS, UCS, and A* search a weighted diagnostic workflow with manual-bench and automated-analyzer alternatives; counter assignment is a separate rule-based workload decision. SQLite stores operational records, appointments, urgency audit entries, and user-isolated playground snapshots.
 
 ```text
 Customer Portal / Admin Workspace -> FastAPI routes
@@ -137,12 +138,18 @@ waiting tokens plus the new service estimate, breaking ties by workload and
 counter ID. It is not a globally optimal or learned scheduler. Counters cannot
 be closed or made incompatible with their current or waiting tokens.
 
-Public booking accepts only STANDARD priority. No appointment records, external
-appointment source, or staff verification workflow exists; legacy seeded
-APPOINTMENT labels are treated as STANDARD. The DS playground is a per-user
-educational scratch space held in backend memory. This persistence limitation is
-intentional: its operations do not change operational records, and the course
-demonstrates the four manual structures rather than durable playground history.
+Public bookings always enter at STANDARD priority; customers cannot select a
+priority. A scheduled booking receives a generated appointment code and remains
+BOOKED until staff verifies the code against its token. Verified appointments
+receive APPOINTMENT priority. Only Staff or Admin can escalate a waiting token
+to URGENT, and each escalation requires a reason and is audited. The application
+does not make clinical judgments or verify appointments against an external
+booking provider.
+
+The DS playground is saved per authenticated staff/admin user as validated JSON
+snapshots reconstructed into the four manual structures after backend restart.
+`Reset Playground` clears only that user's scratch structures. `Reset to Live
+Queue` loads a separate read-only view and does not overwrite the saved snapshot.
 
 ## Documentation Index
 
