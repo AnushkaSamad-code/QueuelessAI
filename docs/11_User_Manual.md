@@ -4,7 +4,7 @@
 
 QueueLess AI presents two user-facing panels:
 
-- **Admin Workspace:** Administrators and staff use the same workspace and navigation. Both can view the operational dashboard, book patients, use the counter console and queue, and access the AI and Data Structures demonstrations. Administrators can add and edit services and counters; staff have read-only access to that configuration. Analytics are read-only.
+- **Admin/Staff Workspace:** Administrators and staff use the same workspace and navigation. Both can use operations, appointment verification/escalation, and academic tools. Only administrators can change services/counters or view Reports & Analytics.
 - **Customer Portal:** Guests and signed-in customers can book a diagnostic service and track a token. A signed-in customer can also view their profile.
 
 The API enforces role permissions for protected operations. An account's display name is not its authorization role. Do not share account credentials or screenshots containing patient details.
@@ -13,13 +13,14 @@ The API enforces role permissions for protected operations. An account's display
 
 ### 2.1 Book and Track a Visit
 
-1. Select a diagnostic service and enter the patient name. The name field starts blank and can be cleared.
-2. Select **Generate digital token**. The server assigns the token and `STANDARD` priority.
-3. Keep the token ID shown in the confirmation. The tracker follows the token automatically; enter an ID to look up another token.
-4. The tracker displays the patient, service, status, counter when assigned, and an estimated wait while waiting. The ETA is an estimate, not a guaranteed start time.
-5. A completed token displays **Service Completed** and no active ETA or route.
+1. Select a diagnostic service and enter the patient name. Optionally select a future scheduled time slot. Customers cannot set priority.
+2. Select **Generate digital token**. The server generates a token and a unique appointment code. Every booking initially receives `STANDARD` priority.
+3. Keep both the token ID and appointment code shown in the confirmation. A scheduled appointment is `BOOKED`; a booking without a time slot is marked `WALK_IN`.
+4. Signed-in customers can review their appointments and codes in **Appointments and tokens**. Guest customers should keep their confirmation details because they are not tied to an account.
+5. The tracker follows the token automatically; enter an ID to look up another token. Public token lookup does not reveal the appointment code.
+6. The tracker displays the patient, service, status, counter when assigned, and an estimated wait while waiting. A completed token displays **Service Completed** and no active ETA or route.
 
-The system has no appointment records, appointment source, or staff verification workflow. It does not verify dates, time slots, or eligibility, so appointment-based priority is disabled. Public bookings receive STANDARD priority; client-supplied priority or appointment-verification fields are rejected.
+An optional time slot is stored by QueueLess AI but is not checked against an external appointment provider or slot-capacity system. Only Staff or Admin can verify arrival by entering the appointment code for the matching token. A valid scheduled appointment changes to `VERIFIED` and receives `APPOINTMENT` priority. Walk-ins, invalid codes, cancelled records, and repeated verification are rejected. The verification endpoint is not available to customers.
 
 ### 2.2 Customer Profile
 
@@ -35,7 +36,7 @@ Average waiting time is the mean interval from `arrival_timestamp` to `service_s
 
 The dashboard uses live API data for token totals, queue and counter status, valid average waiting time, and utilization. **Queue Management** lists active patient tokens; completed tokens are excluded from active queue information.
 
-Staff can view service and counter configuration but cannot create or edit it. Administrators can manage service names, categories and stage-duration estimates, as well as counter names, availability and supported services. Duplicate names are rejected.
+Staff can view service and counter configuration but cannot create or edit it. Administrators can add or edit service names, categories and stage-duration estimates, as well as counter names, availability and supported services. Duplicate names are rejected.
 
 ### 3.2 Counter Console
 
@@ -46,6 +47,8 @@ The supported lifecycle is:
 3. **Complete Service** completes the active token and clears its active ETA and route.
 
 The API rejects invalid transitions and prevents multiple active tokens at one counter. **Call Next** is unavailable when there is no eligible token to call. Administrators cannot close a counter with a current or waiting token, or remove support for a service used by one of those tokens; finish the current work and process the queue first.
+
+Waiting order is `URGENT`, then verified `APPOINTMENT`, then `STANDARD`. Equal priorities are ordered by arrival time and token ID for deterministic ties; operational ordering does not use aging. Staff and Admin may use **Escalate Urgency** for a waiting token, but must provide a reason. The action records the actor, reason, and timestamp. This is a staff-controlled administrative action, not an automated medical judgment.
 
 ## 4. AI Search and Graph Visualizer
 
@@ -61,24 +64,24 @@ Both routes share registration, sample collection, result validation, report col
 3. The graph, trace panel, highlighted edges and comparison results use the same API search results. The A* trace displays \(g(n)\), \(h(n)\), and \(f(n)=g(n)+h(n)\), including open-set scores. The heuristic is the minimum estimated remaining route cost to the selected goal.
 4. An unreachable goal displays **No valid route found**. The unsuccessful search trace can still be stepped through.
 
-BFS explores by edge count and does not optimize the displayed weighted cost. UCS expands by cumulative path cost. A* uses accumulated cost plus its heuristic. The workflow is intentionally linear; this gives all three algorithms the same route when the selected goal is reachable.
+BFS explores by edge count and does not optimize the displayed weighted cost. UCS expands by cumulative path cost. A* uses accumulated cost plus its heuristic. The branched graph permits BFS to choose the shorter manual path while UCS and A* choose the lower-estimate analyzer route; weights remain instructional estimates, not measured laboratory timings.
 
 ## 5. Data Structures Visualizer
 
-The four tabs execute operations against the backend's manually implemented structures in a per-user, in-memory playground. Playground actions do not alter operational tokens, queues, counters or SQLite records. This is intentionally a disposable academic scratch space, so its state resets when the backend process restarts; it is not saved to SQLite.
+The four tabs execute operations against the backend's manually implemented structures in a per-user playground. Successful operations save a validated snapshot to SQLite and restore it after backend restart. Playground actions do not alter operational tokens, queues, or counters.
 
 - **Array:** insert, delete, search, update and traverse.
 - **Linked List:** insert at the beginning, end or a position; delete, search and traverse.
 - **Priority Queue:** enqueue, dequeue, peek, update priority and display. The manual binary min-heap orders entries by priority, arrival time and token ID for deterministic ties.
 - **BST:** insert, search, delete, and inorder, preorder or postorder traversal.
 
-Each operation returns an updated visualization, result and relevant time complexity. The priority chosen in this academic playground is sample data and does not let customers elevate their live booking priority.
+Each operation returns an updated visualization, result and relevant time complexity. The priority chosen in this academic playground is sample data and does not let customers elevate their live booking priority. **Reset Playground** asks for confirmation and clears only the signed-in user's scratch structures. **Reset to Live Queue** asks for confirmation and switches to a separate read-only view of live application data; it does not overwrite the saved playground.
 
 ## 6. Limitations
 
-- The application simulates one diagnostic laboratory and has no appointment time-slot verification.
-- Appointment verification and appointment-based priority are unsupported until a trusted appointment source and a staff verification workflow exist.
+- The application simulates one diagnostic laboratory. Scheduled time slots are stored but are not checked against an external booking service or slot-capacity inventory.
 - The route graph's manual/automated processing weights are instructional estimates, not operational analyzer data; route search does not allocate counters.
 - Counter assignment is a deterministic workload heuristic, not a globally optimal scheduling algorithm.
-- The DS playground is intentionally ephemeral and in-memory; its operations are demonstrations, not persistent customer data.
+- The DS playground is persistent per authenticated staff/admin user; it is educational state and does not represent live queue data.
+- Urgency escalation is an auditable staff/admin action and does not constitute a clinical assessment.
 - Waiting estimates are estimates and depend on the current queue and configured service durations.

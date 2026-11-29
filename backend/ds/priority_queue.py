@@ -21,8 +21,8 @@ class ScheduledToken(Generic[T]):
 
 
 class SchedulingPriorityQueue(Generic[T]):
-    def __init__(self, aging_interval_minutes: int = 15) -> None:
-        if aging_interval_minutes <= 0:
+    def __init__(self, aging_interval_minutes: int | None = 15) -> None:
+        if aging_interval_minutes is not None and aging_interval_minutes <= 0:
             raise ValueError("aging interval must be positive")
         self.aging_interval_minutes = aging_interval_minutes
         self._heap = self._allocate_storage(16)
@@ -150,6 +150,8 @@ class SchedulingPriorityQueue(Generic[T]):
         return snapshot
 
     def effective_priority(self, item: ScheduledToken[T], now: datetime) -> int:
+        if self.aging_interval_minutes is None:
+            return item.base_priority
         elapsed_seconds = (now - item.arrival_timestamp).total_seconds()
         elapsed_minutes = max(0.0, elapsed_seconds / 60.0)
         boosts = int(elapsed_minutes // self.aging_interval_minutes)
@@ -214,7 +216,7 @@ class SchedulingPriorityQueue(Generic[T]):
     ) -> tuple[int, datetime, str]:
         effective = item.base_priority
         comparison_time = now if now is not None else self._aging_time
-        if comparison_time is not None:
+        if comparison_time is not None and self.aging_interval_minutes is not None:
             elapsed = max(
                 0.0,
                 (comparison_time - item.arrival_timestamp).total_seconds() / 60.0,

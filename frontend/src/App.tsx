@@ -7,9 +7,12 @@ import {
   completeService,
   createCounter,
   createService,
+  escalateUrgency,
   findToken,
   getCurrentUser,
   getDSPlayground,
+  getLiveDS,
+  getMyAppointments,
   getReports,
   getServices,
   getState,
@@ -19,11 +22,13 @@ import {
   operateDSBST,
   operateDSLinkedList,
   operateDSPriorityQueue,
+  resetDSPlayground,
   signup,
   startService,
   statusLabel,
   updateCounter,
   updateService,
+  verifyAppointment,
 } from "./api";
 import Icon from "./Icons";
 import type { IconName } from "./Icons";
@@ -31,6 +36,7 @@ import GraphVisualizer from "./components/GraphVisualizer.jsx";
 import type {
   AuthResponse,
   AuthUser,
+  CustomerAppointment,
   Counter,
   DSOperationResult,
   DSPlaygroundSnapshot,
@@ -109,11 +115,11 @@ function App() {
   const refreshOperations = useCallback(async () => {
     if (!staffAccess) return;
     try {
-      const [nextSnapshot, nextReport, nextServices] = await Promise.all([
+      const [nextSnapshot, nextServices] = await Promise.all([
         getState(),
-        getReports(),
         getServices(),
       ]);
+      const nextReport = user?.role === "ADMIN" ? await getReports() : null;
       setSnapshot(nextSnapshot);
       setReport(nextReport);
       setServices(nextServices);
@@ -125,7 +131,7 @@ function App() {
     } finally {
       setLoading(false);
     }
-  }, [staffAccess]);
+  }, [staffAccess, user?.role]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -233,6 +239,30 @@ function App() {
     }
   }
 
+  async function verifyArrival(token: Token, code: string) {
+    setApiError("");
+    setNotice("");
+    try {
+      await verifyAppointment(token.token_id, code);
+      setNotice(`Appointment ${code} verified. ${token.token_id} now has appointment priority.`);
+      await refreshOperations();
+    } catch (error) {
+      setApiError(errorText(error));
+    }
+  }
+
+  async function escalateToken(token: Token, reason: string) {
+    setApiError("");
+    setNotice("");
+    try {
+      await escalateUrgency(token.token_id, reason);
+      setNotice(`${token.token_id} was escalated to URGENT. The action and reason were recorded.`);
+      await refreshOperations();
+    } catch (error) {
+      setApiError(errorText(error));
+    }
+  }
+
   async function onConfigurationSaved(message: string) {
     setNotice(message);
     await refreshOperations();
@@ -245,7 +275,9 @@ function App() {
         services={services}
         loading={loading}
         error={apiError}
+        onError={setApiError}
         notice={notice}
+        onNotice={setNotice}
         onDismissNotice={() => setNotice("")}
         onOpenAuth={() => setAuthOpen(true)}
         onSignOut={() => void signOut()}
@@ -269,7 +301,15 @@ function App() {
           <div className="brand-copy"><strong>QueueLess</strong><span>DIAGNOSTIC SYSTEMS</span></div>
           <button className="icon-button sidebar-close" aria-label="Close menu" onClick={() => setMenuOpen(false)}><Icon name="close" /></button>
         </div>
-        {navigation.map((group) => (
+        {navigation
+          .map((group) => ({
+            ...group,
+            items: group.items.filter(
+              (item) => item.label !== "Reports & Analytics" || user?.role === "ADMIN",
+            ),
+          }))
+          .filter((group) => group.items.length > 0)
+          .map((group) => (
           <div className="nav-group" key={group.group}>
             <div className="nav-section-label">{group.group}</div>
             <nav className="main-nav" aria-label={group.group}>
@@ -339,10 +379,10 @@ function App() {
           {apiError && <Alert kind="error" message={apiError} onDismiss={() => setApiError("")} />}
           {notice && <Alert kind="success" message={notice} onDismiss={() => setNotice("")} />}
 
-          {view === "Dashboard" && <Dashboard snapshot={snapshot} report={report} loading={loading} services={services} />}
+          {view === "Dashboard" && <Dashboard snapshot={snapshot} report={report} loading={loading} services={services} isAdmin={user?.role === "ADMIN"} />}
           {view === "Customer Booking" && <BookingWorkspace services={services} onNotice={setNotice} onError={setApiError} onRefresh={refreshOperations} />}
-          {view === "Counter Console" && <CounterConsole snapshot={snapshot} services={services} loading={loading} onAction={(counter, action) => void runCounterAction(counter, action)} />}
-          {view === "Queue Management" && <QueueManagement snapshot={snapshot} services={services} />}
+          {view === "Counter Console" && <CounterConsole snapshot={snapshot} services={services} loading={loading} onAction={(counter, action) => void runCounterAction(counter, action)} onVerify={(token, code) => void verifyArrival(token, code)} onEscalate={(token, reason) => void escalateToken(token, reason)} />}
+          {view === "Queue Management" && <QueueManagement snapshot={snapshot} services={services} onVerify={(token, code) => void verifyArrival(token, code)} onEscalate={(token, reason) => void escalateToken(token, reason)} />}
           {view === "Services & Counters" && <ServicesCounters services={services} counters={snapshot?.counters ?? []} canManage={user?.role === "ADMIN"} onSaved={onConfigurationSaved} onError={setApiError} />}
           {view === "AI Search & Graph Visualizer" && <GraphVisualizer services={services} />}
           {view === "DS Visualizer" && <DSVisualizer />}
@@ -380,7 +420,9 @@ function CustomerPortal({
   services,
   loading,
   error,
+  onError,
   notice,
+  onNotice,
   onDismissNotice,
   onOpenAuth,
   onSignOut,
@@ -394,7 +436,9 @@ function CustomerPortal({
   services: Service[];
   loading: boolean;
   error: string;
+  onError: (message: string) => void;
   notice: string;
+  onNotice: (message: string) => void;
   onDismissNotice: () => void;
   onOpenAuth: () => void;
   onSignOut: () => void;
@@ -405,6 +449,29 @@ function CustomerPortal({
   onToggleTheme: () => void;
 }) {
   const [profileOpen, setProfileOpen] = useState(false);
+  const [appointments, setAppointments] = useState<CustomerAppointment[]>([]);
+  const [appointmentsError, setAppointmentsError] = useState("");
+
+  const refreshAppointments = useCallback(async () => {
+    if (user?.role !== "CUSTOMER") {
+      setAppointments([]);
+      return;
+    }
+    try {
+      setAppointments(await getMyAppointments());
+      setAppointmentsError("");
+    } catch (requestError) {
+      setAppointmentsError(errorText(requestError));
+    }
+  }, [user?.id, user?.role]);
+
+  useEffect(() => {
+    void refreshAppointments();
+    if (user?.role !== "CUSTOMER") return undefined;
+    const interval = window.setInterval(() => void refreshAppointments(), 7000);
+    return () => window.clearInterval(interval);
+  }, [refreshAppointments, user?.role]);
+
   if (authOpen) {
     return <AuthPage onAuthenticated={onAuthenticated} onContinueAsGuest={onCloseAuth} />;
   }
@@ -418,14 +485,56 @@ function CustomerPortal({
         </div>
       </header>
       <main className="customer-content">
-        <div className="customer-welcome"><div className="eyebrow">YOUR DIAGNOSTIC VISIT</div><h1>{user ? `Welcome, ${user.full_name.split(" ")[0]}` : "Your diagnostic visit, simplified."}</h1><p>Book a service, receive your digital token, and follow your estimated wait from one place.</p></div>
+        <div className="customer-welcome"><div className="eyebrow">CUSTOMER DASHBOARD</div><h1>{user ? `Welcome, ${user.full_name.split(" ")[0]}` : "Your diagnostic visit, simplified."}</h1><p>Book an appointment, keep your appointment code, and follow your digital token and estimated wait.</p></div>
         {profileOpen && user && <section className="panel profile-workspace customer-profile-workspace"><PanelHeading eyebrow="CUSTOMER ACCOUNT" title="Profile" detail="Your account details are used only for your signed-in identity." icon="users" /><div className="profile-details"><div className="profile-detail"><span>Full name</span><strong>{user.full_name}</strong></div><div className="profile-detail"><span>Email</span><strong>{user.email}</strong></div><div className="profile-detail"><span>Account type</span><strong className="role-badge">Customer</strong></div></div></section>}
         {error && <Alert kind="error" message={error} />}
         {notice && <Alert kind="success" message={notice} onDismiss={onDismissNotice} />}
-        <BookingWorkspace services={services} customerMode onNotice={() => {}} onError={() => {}} onRefresh={async () => {}} loadingServices={loading} />
+        {appointmentsError && <Alert kind="error" message={appointmentsError} />}
+        {user?.role === "CUSTOMER" && <CustomerAppointments appointments={appointments} services={services} />}
+        <BookingWorkspace services={services} customerMode onNotice={onNotice} onError={onError} onRefresh={refreshAppointments} loadingServices={loading} />
         <footer className="customer-footer">QueueLess AI · Diagnostic service portal</footer>
       </main>
     </div>
+  );
+}
+
+function CustomerAppointments({
+  appointments,
+  services,
+}: {
+  appointments: CustomerAppointment[];
+  services: Service[];
+}) {
+  return (
+    <section className="panel customer-appointments">
+      <PanelHeading
+        eyebrow="MY VISITS"
+        title="Appointments and tokens"
+        detail="Your appointment codes, arrival status, token status, and current wait estimate."
+        icon="ticket"
+      />
+      {appointments.length ? (
+        <div className="customer-appointment-list">
+          {appointments.map((appointment) => (
+            <article className="customer-appointment-card" key={appointment.appointment_code}>
+              <div className="customer-appointment-heading">
+                <div><span>APPOINTMENT CODE</span><strong>{appointment.appointment_code}</strong></div>
+                <StatusBadge status={appointment.status} />
+              </div>
+              <div className="customer-appointment-meta">
+                <span>Token <strong>{appointment.token_id}</strong></span>
+                <span>{serviceName(appointment.service_id, services)}</span>
+                <span>{appointment.scheduled_at ? formatDateTime(appointment.scheduled_at) : "Walk-in booking"}</span>
+                <span>Token status <StatusBadge status={appointment.token_status} /></span>
+                <span>Estimated wait <strong>{appointment.eta_min === null ? "—" : `${Math.max(0, Math.round(appointment.eta_min))} min`}</strong></span>
+              </div>
+            </article>
+          ))}
+        </div>
+      ) : (
+        <div className="empty-state-compact customer-appointments-empty">Appointments made while signed in will appear here.</div>
+      )}
+    </section>
   );
 }
 
@@ -515,6 +624,7 @@ function BookingWorkspace({
 }) {
   const [customerName, setCustomerName] = useState("");
   const [serviceId, setServiceId] = useState(services[0]?.service_id ?? "");
+  const [scheduledAt, setScheduledAt] = useState("");
   const [tokenQuery, setTokenQuery] = useState("");
   const [tokenResult, setTokenResult] = useState<TokenResponse | null>(null);
   const [localError, setLocalError] = useState("");
@@ -533,7 +643,7 @@ function BookingWorkspace({
     let cancelled = false;
     const interval = window.setInterval(() => {
       void findToken(trackedId)
-        .then((result) => { if (!cancelled) setTokenResult(result); })
+        .then((result) => { if (!cancelled) updateTokenResult(result); })
         .catch((error: unknown) => { if (!cancelled) setLocalError(errorText(error)); });
     }, 7000);
     return () => {
@@ -543,6 +653,17 @@ function BookingWorkspace({
   }, [tokenResult?.token.token_id]);
 
   const selectedService = services.find((service) => service.service_id === serviceId);
+
+  function updateTokenResult(result: TokenResponse) {
+    setTokenResult((current) => {
+      const code = current?.token.token_id === result.token.token_id
+        ? current.appointment?.appointment_code
+        : undefined;
+      return code && result.appointment
+        ? { ...result, appointment: { ...result.appointment, appointment_code: code } }
+        : result;
+    });
+  }
 
   async function submitBooking(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -558,21 +679,26 @@ function BookingWorkspace({
       return;
     }
     try {
+      const scheduledDate = scheduledAt ? new Date(scheduledAt) : null;
+      if (scheduledDate && Number.isNaN(scheduledDate.getTime())) {
+        throw new Error("Choose a valid appointment time.");
+      }
       const response = await bookToken({
         customer_name: patientName,
         service_id: serviceId,
+        ...(scheduledDate ? { scheduled_at: scheduledDate.toISOString() } : {}),
       });
       const nextToken: TokenResponse = {
         token: response.token,
         optimal_path: response.recommendation.optimal_path,
         eta_min: response.recommendation.estimated_wait_min,
+        appointment: response.appointment,
       };
       setTokenResult(nextToken);
       setTokenQuery(response.token.token_id);
       setCustomerName("");
-      onNotice(
-        `Booking confirmed. Your token is ${response.token.token_id}. Counter ${response.recommendation.counter_id} was selected from open compatible counters using estimated current and waiting workload.`,
-      );
+      setScheduledAt("");
+      onNotice(`Booking confirmed. Appointment code ${response.appointment.appointment_code}; token ${response.token.token_id}. Keep the code for arrival verification.`);
       await onRefresh();
     } catch (error) {
       const message = errorText(error);
@@ -593,7 +719,7 @@ function BookingWorkspace({
     setSearchBusy(true);
     setLocalError("");
     try {
-      setTokenResult(await findToken(normalized));
+      updateTokenResult(await findToken(normalized));
     } catch (error) {
       setLocalError(errorText(error));
     } finally {
@@ -612,6 +738,8 @@ function BookingWorkspace({
             <div className="field-label-row"><label className="field-label" htmlFor={customerMode ? "portal-service" : "booking-service"}>Diagnostic service <span className="required-mark">*</span></label><span className="field-hint">{services.length} available</span></div>
             <div className="select-wrap"><select id={customerMode ? "portal-service" : "booking-service"} className="text-input select-input" value={serviceId} onChange={(event) => setServiceId(event.target.value)} required disabled={!services.length}>{services.map((service) => <option value={service.service_id} key={service.service_id}>{service.name}</option>)}</select><Icon name="chevron-down" size={16} /></div>
             {selectedService && <div className="service-detail"><div className="service-icon"><Icon name="flask" size={17} /></div><div><strong>{selectedService.category}</strong><span>Estimated service time · {selectedService.duration}</span></div><span className="service-code">{selectedService.service_id}</span></div>}
+            <label className="field-label scheduled-slot-label" htmlFor={customerMode ? "portal-scheduled-at" : "booking-scheduled-at"}>Scheduled time slot <span className="field-hint">Optional</span></label>
+            <input id={customerMode ? "portal-scheduled-at" : "booking-scheduled-at"} className="text-input" type="datetime-local" min={localDateTimeMinimum()} value={scheduledAt} onChange={(event) => setScheduledAt(event.target.value)} />
             <div className="booking-form-actions">
               <button className="button button-secondary" type="button" disabled={busy} onClick={() => { setCustomerName(""); setLocalError(""); }}>
                 Clear form
@@ -644,6 +772,11 @@ function TokenStatusCard({ result, services }: { result: TokenResponse; services
       <div className="result-topline"><span className="result-label">DIGITAL TOKEN</span><StatusBadge status={token.status} /></div>
       <div className="result-main"><div><span className="token-caption">YOUR TOKEN</span><strong className="large-token">{token.token_id}</strong></div>{result.eta_min !== null && token.status === "S3_WAITING" && <div className="result-eta"><span>Estimated wait</span><strong>{Math.max(0, Math.round(result.eta_min))} min</strong></div>}</div>
       <div className="result-person"><span className="person-initials">{token.customer_name.slice(0, 1).toUpperCase()}</span><div><strong>{token.customer_name}</strong><span>{serviceName(token.service_id, services)}</span></div></div>
+      {result.appointment?.appointment_code && <div className="appointment-confirmation">
+        <div><span>APPOINTMENT CODE</span><strong>{result.appointment.appointment_code}</strong></div>
+        <StatusBadge status={result.appointment.status} />
+        <small>{result.appointment.scheduled_at ? formatDateTime(result.appointment.scheduled_at) : "Walk-in booking · no appointment time scheduled"}</small>
+      </div>}
       {!completed && token.counter_id && <div className="token-counter">Assigned counter · Counter {token.counter_id}</div>}
       <div className="customer-status-note">{completed ? "Service Completed. Thank you for visiting." : token.status === "S5_IN_PROGRESS" ? "Your service is currently in progress." : token.status === "S4_COUNTER_ASSIGNED" ? "Your token has been called. Please proceed to the service counter." : "You are in the queue. We will update your status as service progresses."}</div>
       <div className="result-meta"><span>Updated {formatTime(token.updated_at)}</span></div>
@@ -656,23 +789,28 @@ function Dashboard({
   report,
   loading,
   services,
+  isAdmin,
 }: {
   snapshot: StateSnapshot | null;
   report: ReportSummary | null;
   loading: boolean;
   services: Service[];
+  isAdmin: boolean;
 }) {
+  const openCounters = report?.open_counters ?? snapshot?.counters.filter((counter) => counter.status === "OPEN").length ?? 0;
+  const busyCounters = report?.busy_counters ?? snapshot?.counters.filter((counter) => counter.current_token_id !== null).length ?? 0;
+  const totalTokens = report?.total_appointments ?? ((snapshot?.stats.active_token_count ?? 0) + (snapshot?.stats.completed_count ?? 0));
   return (
     <>
       <section className="metric-grid" aria-label="Operational summary">
-        {loading || !snapshot || !report ? Array.from({ length: 7 }, (_, index) => <MetricSkeleton key={index} />) : <>
-          <MetricCard label="Total tokens" value={report.total_appointments} note="All recorded visits" icon="ticket" />
-          <MetricCard label="Waiting" value={report.waiting_count} note="Waiting or called" icon="clock" />
-          <MetricCard label="Currently serving" value={report.in_progress_count} note="Active service sessions" icon="activity" />
-          <MetricCard label="Completed services" value={report.completed_count} note="Completed token records" icon="check" />
-          <MetricCard label="Active counters" value={report.open_counters} note="Currently open" icon="users" />
-          <MetricCard label="Average waiting time" value={report.average_wait_min === null ? "—" : `${report.average_wait_min.toFixed(1)} min`} note={`${report.waiting_time_sample_count} valid started visits`} icon="clock" />
-          <MetricCard label="Counter utilization" value={`${report.utilization_pct.toFixed(0)}%`} note={`${report.busy_counters} busy of ${report.open_counters} open now`} icon="bars" />
+        {loading || !snapshot || (isAdmin && !report) ? Array.from({ length: 7 }, (_, index) => <MetricSkeleton key={index} />) : <>
+          <MetricCard label="Total tokens" value={totalTokens} note="All recorded visits" icon="ticket" />
+          <MetricCard label="Waiting" value={snapshot.stats.waiting_count} note="Waiting or called" icon="clock" />
+          <MetricCard label="Currently serving" value={snapshot.stats.in_progress_count} note="Active service sessions" icon="activity" />
+          <MetricCard label="Completed services" value={snapshot.stats.completed_count} note="Completed token records" icon="check" />
+          <MetricCard label="Active counters" value={openCounters} note="Currently open" icon="users" />
+          <MetricCard label="Average waiting time" value={report?.average_wait_min === null || report?.average_wait_min === undefined ? "—" : `${report.average_wait_min.toFixed(1)} min`} note={report ? `${report.waiting_time_sample_count} valid started visits` : "Available in administrator analytics"} icon="clock" />
+          <MetricCard label="Counter utilization" value={report ? `${report.utilization_pct.toFixed(0)}%` : `${openCounters ? Math.round(busyCounters / openCounters * 100) : 0}%`} note={`${busyCounters} busy of ${openCounters} open now`} icon="bars" />
         </>}
       </section>
       <div className="dashboard-lower">
@@ -703,7 +841,21 @@ function ProfileWorkspace({ user }: { user: AuthUser }) {
   );
 }
 
-function CounterConsole({ snapshot, services, loading, onAction }: { snapshot: StateSnapshot | null; services: Service[]; loading: boolean; onAction: (counter: Counter, action: "call" | "start" | "complete") => void }) {
+function CounterConsole({
+  snapshot,
+  services,
+  loading,
+  onAction,
+  onVerify,
+  onEscalate,
+}: {
+  snapshot: StateSnapshot | null;
+  services: Service[];
+  loading: boolean;
+  onAction: (counter: Counter, action: "call" | "start" | "complete") => void;
+  onVerify: (token: Token, code: string) => void;
+  onEscalate: (token: Token, reason: string) => void;
+}) {
   return (
     <>
       <div className="section-title-row"><div><div className="panel-eyebrow">COUNTER WORKFLOW</div><h2>Counter console</h2><p>Every action advances one explicit lifecycle transition.</p></div><span className="live-indicator"><span className="status-dot status-dot-live" />LIVE QUEUES</span></div>
@@ -719,7 +871,7 @@ function CounterConsole({ snapshot, services, loading, onAction }: { snapshot: S
             <section className="panel counter-card" key={counter.counter_id}>
               <div className="counter-card-heading"><div className="counter-number">{counter.counter_id.padStart(2, "0")}</div><div className="counter-card-title"><strong>{counter.name}</strong><span><span className={`status-dot ${counter.status === "OPEN" ? "status-dot-live" : ""}`} />{counter.status}</span></div><span className="counter-queue-count">{waiting.length} waiting</span></div>
               <div className="current-service"><div className="current-label"><span className="panel-eyebrow">{active ? "CURRENT TOKEN" : "NOW SERVING"}</span></div>{active ? <div className="active-token-card"><div><span className="token-caption">{active.token_id}</span><strong>{active.customer_name}</strong></div><div><span>{serviceName(active.service_id, services)}</span></div><StatusBadge status={active.status} /></div> : <div className="no-active-token"><span className="empty-dot" /><span>No token called</span></div>}</div>
-              <div className="counter-queue"><div className="queue-heading"><span>UP NEXT</span><span>{waiting.length} {waiting.length === 1 ? "patient" : "patients"}</span></div>{waiting.length ? <div className="queue-list">{waiting.slice(0, 4).map((token, index) => <div className="queue-row" key={token.token_id}><span className="queue-position">{String(index + 1).padStart(2, "0")}</span><span className="queue-patient"><strong>{token.token_id}</strong><span>{token.customer_name}</span></span><span className={`priority-mark priority-${token.priority_level.toLowerCase()}`}>{token.priority_level}</span></div>)}</div> : <div className="queue-empty">Queue is clear</div>}</div>
+              <div className="counter-queue"><div className="queue-heading"><span>UP NEXT</span><span>{waiting.length} {waiting.length === 1 ? "patient" : "patients"}</span></div>{waiting.length ? <div className="queue-list">{waiting.slice(0, 4).map((token, index) => <div className="queue-row-wrap" key={token.token_id}><div className="queue-row"><span className="queue-position">{String(index + 1).padStart(2, "0")}</span><span className="queue-patient"><strong>{token.token_id}</strong><span>{token.customer_name}</span></span><span className={`priority-mark priority-${token.priority_level.toLowerCase()}`}>{token.priority_level}</span></div><TokenPriorityActions token={token} onVerify={onVerify} onEscalate={onEscalate} /></div>)}</div> : <div className="queue-empty">Queue is clear</div>}</div>
               <button className={`button ${action === "call" || action === "start" || action === "complete" ? "button-primary" : "button-secondary"} counter-action`} disabled={!action || busy} onClick={() => action && onAction(counter, action)}>{label}{action && <Icon name="arrow-right" size={16} />}</button>
               <p className="counter-action-hint">{actionHint}</p>
             </section>
@@ -731,13 +883,23 @@ function CounterConsole({ snapshot, services, loading, onAction }: { snapshot: S
   );
 }
 
-function QueueManagement({ snapshot, services }: { snapshot: StateSnapshot | null; services: Service[] }) {
+function QueueManagement({
+  snapshot,
+  services,
+  onVerify,
+  onEscalate,
+}: {
+  snapshot: StateSnapshot | null;
+  services: Service[];
+  onVerify: (token: Token, code: string) => void;
+  onEscalate: (token: Token, reason: string) => void;
+}) {
   const [query, setQuery] = useState("");
   const tokens = useMemo(() => (snapshot?.active_tokens ?? []).filter((token) => {
     const term = query.trim().toLowerCase();
     return !term || token.token_id.toLowerCase().includes(term) || token.customer_name.toLowerCase().includes(term) || token.status.toLowerCase().includes(term);
   }), [snapshot, query]);
-  return <section className="panel queue-management"><PanelHeading eyebrow="ACTIVE QUEUE" title="Queue management" detail="Search waiting, called, and in-progress patient tokens." icon="bars" /><input className="text-input queue-filter" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter by token, patient, or status" /><TokenTable tokens={tokens} services={services} /></section>;
+  return <section className="panel queue-management"><PanelHeading eyebrow="ACTIVE QUEUE" title="Queue management" detail="Search patient tokens, verify scheduled arrivals, and record authorized urgency escalations." icon="bars" /><input className="text-input queue-filter" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter by token, patient, or status" /><TokenTable tokens={tokens} services={services} onVerify={onVerify} onEscalate={onEscalate} /></section>;
 }
 
 function ServicesCounters({ services, counters, canManage, onSaved, onError }: { services: Service[]; counters: Counter[]; canManage: boolean; onSaved: (message: string) => Promise<void>; onError: (message: string) => void }) {
@@ -933,6 +1095,8 @@ function DSVisualizer() {
   const [tab, setTab] = useState<DSTab>("Array");
   const [operation, setOperation] = useState<string>("insert");
   const [snapshot, setSnapshot] = useState<DSPlaygroundSnapshot | null>(null);
+  const [liveSnapshot, setLiveSnapshot] = useState<DSPlaygroundSnapshot | null>(null);
+  const [liveMode, setLiveMode] = useState(false);
   const [lastResult, setLastResult] = useState<DSOperationResult | null>(null);
   const [value, setValue] = useState("");
   const [index, setIndex] = useState("");
@@ -942,6 +1106,7 @@ function DSVisualizer() {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [feedback, setFeedback] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -969,6 +1134,40 @@ function DSVisualizer() {
     setBstKey("");
     setLastResult(null);
     setError("");
+  }
+
+  async function resetPlayground() {
+    if (!window.confirm("Reset the saved playground for your account to empty structures? Live Queue data will not be changed.")) return;
+    setBusy(true);
+    setError("");
+    setFeedback("");
+    try {
+      setSnapshot(await resetDSPlayground());
+      setLiveMode(false);
+      setLastResult(null);
+      setFeedback("Your saved playground has been reset. Live Queue data was not changed.");
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resetToLiveQueue() {
+    if (!window.confirm("Load a read-only view of the current live queue and application data? Your saved playground snapshot will remain unchanged.")) return;
+    setBusy(true);
+    setError("");
+    setFeedback("");
+    try {
+      setLiveSnapshot(await getLiveDS());
+      setLiveMode(true);
+      setLastResult(null);
+      setFeedback("Showing current live application data. Your saved playground is unchanged.");
+    } catch (requestError) {
+      setError(errorText(requestError));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function submitOperation(event: FormEvent<HTMLFormElement>) {
@@ -1036,7 +1235,8 @@ function DSVisualizer() {
   const needsPriority = tab === "Priority Queue" && ["enqueue", "update_priority"].includes(operation);
   const needsBSTKey = tab === "BST" && ["insert", "search", "delete"].includes(operation);
 
-  if (!snapshot) {
+  const visibleSnapshot = liveMode ? liveSnapshot : snapshot;
+  if (!visibleSnapshot) {
     return <div className="inspector-grid">{error && <div className="alert alert-error" role="alert">{error}</div>}{loading && <><InspectorSkeleton wide /><InspectorSkeleton /></>}</div>;
   }
 
@@ -1045,8 +1245,15 @@ function DSVisualizer() {
       <div className="panel-heading">
         <div className="panel-eyebrow">INTERACTIVE DATA STRUCTURES</div>
         <h2>DS Visualizer</h2>
-        <p>Every operation runs on the backend's manual implementation in an isolated playground, never on live queue data.</p>
+        <p>{liveMode ? "Read-only view of the current application structures. Your saved, user-isolated playground is unchanged." : "Operations use the manual implementations in your private playground and are saved between backend restarts."}</p>
+        <div className="ds-header-actions">
+          {liveMode && <button className="button button-secondary button-small" type="button" onClick={() => setLiveMode(false)}>Return to Playground</button>}
+          <button className="button button-secondary button-small" type="button" onClick={() => void resetPlayground()} disabled={busy}>Reset Playground</button>
+          <button className="button button-secondary button-small" type="button" onClick={() => void resetToLiveQueue()} disabled={busy}>Reset to Live Queue</button>
+        </div>
       </div>
+      {feedback && <div className="alert alert-success" role="status">{feedback}</div>}
+      {error && <div className="alert alert-error" role="alert">{error}</div>}
       <div className="ds-tabs" role="tablist" aria-label="Choose a data structure">
         {DS_TABS.map((name) => <button role="tab" aria-selected={tab === name} className={tab === name ? "active" : ""} onClick={() => changeTab(name)} key={name}>{name === "BST" ? "Binary Search Tree" : name}</button>)}
       </div>
@@ -1055,26 +1262,25 @@ function DSVisualizer() {
           <PanelHeading eyebrow="OPERATION CONTROLS" title={`${tab} operations`} detail="Select an operation and run it against the current backend structure." icon="command" />
           <form className="ds-operation-form" onSubmit={(event) => void submitOperation(event)}>
             <label className="field-label" htmlFor="ds-operation">Operation</label>
-            <select id="ds-operation" className="text-input" value={operation} onChange={(event) => { setOperation(event.target.value); setLastResult(null); }}>
+            <select id="ds-operation" className="text-input" value={operation} onChange={(event) => { setOperation(event.target.value); setLastResult(null); }} disabled={liveMode}>
               {DS_OPERATIONS[tab].map((item) => <option value={item} key={item}>{item.replaceAll("_", " ")}</option>)}
             </select>
-            {needsBSTKey && <label className="field-label" htmlFor="ds-key">Key<input id="ds-key" className="text-input" value={bstKey} onChange={(event) => setBstKey(event.target.value)} required /></label>}
-            {needsValue && <label className="field-label" htmlFor="ds-value">{tab === "BST" ? "Value" : "Value"}<input id="ds-value" className="text-input" value={value} onChange={(event) => setValue(event.target.value)} required /></label>}
-            {needsIndex && <label className="field-label" htmlFor="ds-index">{tab === "Linked List" ? "Position (0-based)" : "Index (0-based)"}<input id="ds-index" className="text-input" type="number" min="0" value={index} onChange={(event) => setIndex(event.target.value)} required={operation !== "insert"} /></label>}
-            {needsItemId && <label className="field-label" htmlFor="ds-item-id">Item ID<input id="ds-item-id" className="text-input" value={itemId} onChange={(event) => setItemId(event.target.value)} placeholder="e.g. L001 or P001" required /></label>}
-            {needsPriority && <label className="field-label" htmlFor="ds-priority">Priority (0 = highest)<input id="ds-priority" className="text-input" type="number" min="0" max="9" value={priority} onChange={(event) => setPriority(event.target.value)} required /></label>}
+            {needsBSTKey && <label className="field-label" htmlFor="ds-key">Key<input id="ds-key" className="text-input" value={bstKey} onChange={(event) => setBstKey(event.target.value)} required disabled={liveMode} /></label>}
+            {needsValue && <label className="field-label" htmlFor="ds-value">{tab === "BST" ? "Value" : "Value"}<input id="ds-value" className="text-input" value={value} onChange={(event) => setValue(event.target.value)} required disabled={liveMode} /></label>}
+            {needsIndex && <label className="field-label" htmlFor="ds-index">{tab === "Linked List" ? "Position (0-based)" : "Index (0-based)"}<input id="ds-index" className="text-input" type="number" min="0" value={index} onChange={(event) => setIndex(event.target.value)} required={operation !== "insert"} disabled={liveMode} /></label>}
+            {needsItemId && <label className="field-label" htmlFor="ds-item-id">Item ID<input id="ds-item-id" className="text-input" value={itemId} onChange={(event) => setItemId(event.target.value)} placeholder="e.g. L001 or P001" required disabled={liveMode} /></label>}
+            {needsPriority && <label className="field-label" htmlFor="ds-priority">Priority (0 = highest)<input id="ds-priority" className="text-input" type="number" min="0" max="9" value={priority} onChange={(event) => setPriority(event.target.value)} required disabled={liveMode} /></label>}
             <p className="ds-complexity-hint">Expected time complexity · {lastResult?.operation === operation ? lastResult.complexity : DS_COMPLEXITIES[tab][operation]}</p>
-            {error && <div className="alert alert-error" role="alert">{error}</div>}
-            <button className="button button-primary" type="submit" disabled={busy}>{busy ? "Running…" : `Run ${operation.replaceAll("_", " ")}`}</button>
+            <button className="button button-primary" type="submit" disabled={busy || liveMode}>{busy ? "Running…" : `Run ${operation.replaceAll("_", " ")}`}</button>
           </form>
-          {lastResult && <div className="ds-operation-result" role="status"><span>OPERATION RESULT</span><strong>{lastResult.message}</strong><small>Time complexity · {lastResult.complexity}</small></div>}
+          {!liveMode && lastResult && <div className="ds-operation-result" role="status"><span>OPERATION RESULT</span><strong>{lastResult.message}</strong><small>Time complexity · {lastResult.complexity}</small></div>}
         </section>
         <section className="ds-tab-panel ds-structure-panel">
-          <PanelHeading eyebrow="CURRENT STRUCTURE" title={tab} detail="Visualization refreshes from the operation response." icon="database" />
-          {tab === "Array" && <div className="ds-array-visual" aria-label="Array elements">{snapshot.array.elements.length ? snapshot.array.elements.map((item, position) => <div className="array-slot array-slot-filled" key={item.token_id}><span className="slot-index">{position}</span><span className="slot-value">{item.value}</span><small>{item.token_id}</small></div>) : <div className="empty-state-compact">Array is empty. Insert a value to begin.</div>}<div className="ds-structure-meta">{snapshot.array.size} items · capacity {snapshot.array.capacity}</div></div>}
-          {tab === "Linked List" && <div className="linked-chain ds-linked-chain">{snapshot.linked_list.length ? <>{snapshot.linked_list.map((item, position) => <div className="linked-node-wrap" key={item.token_id}><div className="linked-node"><strong>{item.value}</strong><span>{item.token_id} · node {position}</span></div><Icon name="arrow-right" size={14} /></div>)}<span className="linked-null">NULL</span></> : <div className="empty-state-compact">Linked list is empty. Insert at either end.</div>}</div>}
-          {tab === "Priority Queue" && <>{snapshot.priority_queue.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>Heap index</th><th>Value · ID</th><th>Priority</th><th>Effective</th></tr></thead><tbody>{snapshot.priority_queue.map((entry) => <tr key={entry.token_id}><td>{entry.index}</td><td>{entry.value} · {entry.token_id}</td><td>{entry.base_priority}</td><td>{entry.effective_priority}</td></tr>)}</tbody></table></div> : <div className="empty-state-compact">Priority queue is empty. Enqueue a value to begin.</div>}</>}
-          {tab === "BST" && <>{snapshot.bst.root ? <div className="bst-visualization"><BSTStructureNode node={snapshot.bst.root} /></div> : <div className="empty-state-compact">BST is empty. Insert a key and value to begin.</div>}<div className="traversal-grid">{([["Inorder", snapshot.bst.inorder], ["Preorder", snapshot.bst.preorder], ["Postorder", snapshot.bst.postorder]] as const).map(([name, items]) => <div className="traversal-card" key={name}><div className="traversal-heading"><strong>{name}</strong><span>{items.length} nodes</span></div><div className="traversal-values">{items.length ? items.map((item) => <span className="traversal-token" key={`${name}-${item.token_id}`}>{item.token_id}: {item.value}</span>) : <span className="empty-state-compact">No nodes</span>}</div></div>)}</div></>}
+          <PanelHeading eyebrow={liveMode ? "LIVE APPLICATION DATA" : "CURRENT STRUCTURE"} title={tab} detail={liveMode ? "Read-only structure snapshot from current tokens and queues." : "Visualization refreshes from the persisted playground operation response."} icon="database" />
+          {tab === "Array" && <div className="ds-array-visual" aria-label="Array elements">{visibleSnapshot.array.elements.length ? visibleSnapshot.array.elements.map((item, position) => <div className="array-slot array-slot-filled" key={item.token_id}><span className="slot-index">{position}</span><span className="slot-value">{item.value}</span><small>{item.token_id}</small></div>) : <div className="empty-state-compact">Array is empty. Insert a value to begin.</div>}<div className="ds-structure-meta">{visibleSnapshot.array.size} items · capacity {visibleSnapshot.array.capacity}</div></div>}
+          {tab === "Linked List" && <div className="linked-chain ds-linked-chain">{visibleSnapshot.linked_list.length ? <>{visibleSnapshot.linked_list.map((item, position) => <div className="linked-node-wrap" key={`${item.token_id}-${position}`}><div className="linked-node"><strong>{item.value}</strong><span>{item.token_id} · node {position}</span></div><Icon name="arrow-right" size={14} /></div>)}<span className="linked-null">NULL</span></> : <div className="empty-state-compact">Linked list is empty. Insert at either end.</div>}</div>}
+          {tab === "Priority Queue" && <>{visibleSnapshot.priority_queue.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>Heap index</th><th>Value · ID</th><th>Priority</th><th>Effective</th></tr></thead><tbody>{visibleSnapshot.priority_queue.map((entry) => <tr key={entry.token_id}><td>{entry.index}</td><td>{entry.value} · {entry.token_id}</td><td>{entry.base_priority}</td><td>{entry.effective_priority}</td></tr>)}</tbody></table></div> : <div className="empty-state-compact">Priority queue is empty. Enqueue a value to begin.</div>}</>}
+          {tab === "BST" && <>{visibleSnapshot.bst.root ? <div className="bst-visualization"><BSTStructureNode node={visibleSnapshot.bst.root} /></div> : <div className="empty-state-compact">BST is empty. Insert a key and value to begin.</div>}<div className="traversal-grid">{([["Inorder", visibleSnapshot.bst.inorder], ["Preorder", visibleSnapshot.bst.preorder], ["Postorder", visibleSnapshot.bst.postorder]] as const).map(([name, items]) => <div className="traversal-card" key={name}><div className="traversal-heading"><strong>{name}</strong><span>{items.length} nodes</span></div><div className="traversal-values">{items.length ? items.map((item) => <span className="traversal-token" key={`${name}-${item.token_id}`}>{item.token_id}: {item.value}</span>) : <span className="empty-state-compact">No nodes</span>}</div></div>)}</div></>}
         </section>
       </div>
     </section>
@@ -1104,9 +1310,82 @@ function ReportsPage({ report, loading }: { report: ReportSummary | null; loadin
   );
 }
 
-function TokenTable({ tokens, services }: { tokens: Token[]; services: Service[] }) {
+function TokenTable({
+  tokens,
+  services,
+  onVerify,
+  onEscalate,
+}: {
+  tokens: Token[];
+  services: Service[];
+  onVerify?: (token: Token, code: string) => void;
+  onEscalate?: (token: Token, reason: string) => void;
+}) {
   if (!tokens.length) return <div className="empty-state-compact">No patient tokens to display.</div>;
-  return <div className="table-scroll"><table className="data-table token-data-table"><thead><tr><th>Token</th><th>Patient</th><th>Service</th><th>Counter</th><th>Status</th><th>Est. wait</th></tr></thead><tbody>{tokens.map((token) => <tr key={token.token_id}><td><strong>{token.token_id}</strong></td><td>{token.customer_name}</td><td>{serviceName(token.service_id, services)}</td><td>{token.counter_id ? `Counter ${token.counter_id}` : "—"}</td><td><StatusBadge status={token.status} /></td><td>{token.status === "S3_WAITING" && token.eta_min !== null ? `${Math.max(0, Math.round(token.eta_min))} min` : "—"}</td></tr>)}</tbody></table></div>;
+  const showActions = Boolean(onVerify && onEscalate);
+  return <div className="table-scroll"><table className="data-table token-data-table"><thead><tr><th>Token</th><th>Patient</th><th>Service</th><th>Counter</th><th>Priority</th><th>Status</th><th>Est. wait</th>{showActions && <th>Appointment / Actions</th>}</tr></thead><tbody>{tokens.map((token) => <tr key={token.token_id}><td><strong>{token.token_id}</strong></td><td>{token.customer_name}</td><td>{serviceName(token.service_id, services)}</td><td>{token.counter_id ? `Counter ${token.counter_id}` : "—"}</td><td><span className={`priority-mark priority-${token.priority_level.toLowerCase()}`}>{token.priority_level}</span></td><td><StatusBadge status={token.status} /></td><td>{token.status === "S3_WAITING" && token.eta_min !== null ? `${Math.max(0, Math.round(token.eta_min))} min` : "—"}</td>{showActions && onVerify && onEscalate && <td><TokenPriorityActions token={token} onVerify={onVerify} onEscalate={onEscalate} /></td>}</tr>)}</tbody></table></div>;
+}
+
+function TokenPriorityActions({
+  token,
+  onVerify,
+  onEscalate,
+}: {
+  token: Token;
+  onVerify: (token: Token, code: string) => void;
+  onEscalate: (token: Token, reason: string) => void;
+}) {
+  const [verifyOpen, setVerifyOpen] = useState(false);
+  const [appointmentCode, setAppointmentCode] = useState("");
+  const [reason, setReason] = useState("");
+  const waiting = token.status === "S3_WAITING";
+
+  function submitVerification(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const code = appointmentCode.trim();
+    if (code) {
+      onVerify(token, code);
+      setAppointmentCode("");
+      setVerifyOpen(false);
+    }
+  }
+
+  function submitEscalation(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const cleanReason = reason.trim();
+    if (cleanReason.length >= 5) {
+      onEscalate(token, cleanReason);
+      setReason("");
+    }
+  }
+
+  return (
+    <div className="token-priority-actions">
+      {waiting && token.appointment_status === "BOOKED" && (
+        <div className="appointment-verify">
+          <button className="button button-secondary button-small" type="button" onClick={() => setVerifyOpen((open) => !open)}>
+            {verifyOpen ? "Cancel" : "Verify Arrival"}
+          </button>
+          {verifyOpen && <form onSubmit={submitVerification}>
+            <label className="sr-only" htmlFor={`appointment-code-${token.token_id}`}>Appointment code for {token.token_id}</label>
+            <input id={`appointment-code-${token.token_id}`} className="text-input" value={appointmentCode} onChange={(event) => setAppointmentCode(event.target.value)} placeholder="Enter code presented" required />
+            <button className="button button-primary button-small" type="submit">Confirm</button>
+          </form>}
+        </div>
+      )}
+      {waiting && token.priority_level !== "URGENT" && (
+        <details className="urgency-escalation">
+          <summary>Escalate Urgency</summary>
+          <form onSubmit={submitEscalation}>
+            <label className="sr-only" htmlFor={`urgency-reason-${token.token_id}`}>Reason for escalating {token.token_id}</label>
+            <textarea id={`urgency-reason-${token.token_id}`} className="text-input" value={reason} onChange={(event) => setReason(event.target.value)} minLength={5} maxLength={500} placeholder="Record the staff-approved reason" required />
+            <button className="button button-secondary button-small" type="submit" disabled={reason.trim().length < 5}>Confirm escalation</button>
+          </form>
+        </details>
+      )}
+      {token.appointment_status === "VERIFIED" && <span className="appointment-verified-label">Arrival verified</span>}
+    </div>
+  );
 }
 
 function MetricCard({ label, value, note, icon }: { label: string; value: string | number; note: string; icon: IconName }) {
@@ -1130,7 +1409,7 @@ function PanelHeading({ eyebrow, title, detail, icon }: { eyebrow: string; title
 }
 
 function StatusBadge({ status }: { status: string }) {
-  const tone = status === "OPEN" || status === "S5_IN_PROGRESS" ? "badge-positive" : status === "S6_COMPLETED" ? "badge-complete" : status === "CLOSED" ? "badge-muted" : "badge-waiting";
+  const tone = status === "OPEN" || status === "VERIFIED" || status === "S5_IN_PROGRESS" ? "badge-positive" : status === "S6_COMPLETED" ? "badge-complete" : status === "CLOSED" || status === "WALK_IN" ? "badge-muted" : "badge-waiting";
   return <span className={`status-badge ${tone}`}>{statusLabel(status)}</span>;
 }
 
@@ -1138,6 +1417,21 @@ function formatTime(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "—";
   return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date);
+}
+
+function formatDateTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Time not available";
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(date);
+}
+
+function localDateTimeMinimum(): string {
+  const local = new Date(Date.now() + 60_000);
+  local.setMinutes(local.getMinutes() - local.getTimezoneOffset());
+  return local.toISOString().slice(0, 16);
 }
 
 export default App;

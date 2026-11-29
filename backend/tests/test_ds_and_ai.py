@@ -159,6 +159,27 @@ def test_ut_06_priority_queue_heap_order_and_ties() -> None:
     assert same_arrival_queue.extract_min(now).token_id == "Q101"
     assert same_arrival_queue.extract_min(now).token_id == "Q102"
 
+    operational_queue = SchedulingPriorityQueue[ArrayToken](
+        aging_interval_minutes=None
+    )
+    operational_queue.insert(
+        ScheduledToken(
+            ArrayToken("Q103"),
+            "Q103",
+            2,
+            now - timedelta(days=1),
+        )
+    )
+    operational_queue.insert(
+        ScheduledToken(ArrayToken("Q102"), "Q102", 1, now)
+    )
+    operational_queue.insert(
+        ScheduledToken(ArrayToken("Q101"), "Q101", 0, now)
+    )
+    assert operational_queue.extract_min(now).token_id == "Q101"
+    assert operational_queue.extract_min(now).token_id == "Q102"
+    assert operational_queue.extract_min(now).token_id == "Q103"
+
     duplicate_queue = SchedulingPriorityQueue[ArrayToken]()
     duplicate_queue.insert(ScheduledToken(ArrayToken("Q101"), "Q101", 0, now))
     try:

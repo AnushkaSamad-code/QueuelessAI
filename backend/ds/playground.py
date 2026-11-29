@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 
 from backend.ds.bst import BSTNode, TokenBST
 from backend.ds.custom_array import TokenArray
 from backend.ds.linked_list import ServiceLinkedList
-from backend.ds.priority_queue import ScheduledToken, SchedulingPriorityQueue
+from backend.ds.priority_queue import SchedulingPriorityQueue
+
+
+MAX_PLAYGROUND_ITEMS = 128
 
 
 @dataclass(frozen=True)
@@ -38,6 +42,81 @@ class DataStructurePlayground:
         self._next_linked_id = 1
         self._next_priority_id = 1
 
+    @classmethod
+    def from_snapshot(cls, snapshot: object) -> DataStructurePlayground:
+        """Restore validated JSON data into the four manual structures."""
+
+        if not isinstance(snapshot, Mapping):
+            raise ValueError("playground snapshot must be an object")
+        array_data = snapshot.get("array")
+        bst_data = snapshot.get("bst")
+        if not isinstance(array_data, Mapping) or not isinstance(bst_data, Mapping):
+            raise ValueError("playground snapshot is missing a structure")
+
+        array_items = _read_items(
+            array_data.get("elements"),
+            "A",
+            MAX_PLAYGROUND_ITEMS,
+        )
+        linked_items = _read_items(
+            snapshot.get("linked_list"),
+            "L",
+            MAX_PLAYGROUND_ITEMS,
+        )
+        priority_items = _read_priority_items(snapshot.get("priority_queue"))
+        bst_items = _read_items(
+            bst_data.get("preorder"),
+            None,
+            MAX_PLAYGROUND_ITEMS,
+        )
+        capacity = array_data.get("capacity")
+        if (
+            isinstance(capacity, bool)
+            or not isinstance(capacity, int)
+            or capacity < 4
+            or capacity > MAX_PLAYGROUND_ITEMS
+            or len(array_items) > capacity
+        ):
+            raise ValueError("array capacity in playground snapshot is invalid")
+        array_size = array_data.get("size")
+        bst_size = bst_data.get("size")
+        if (
+            isinstance(array_size, bool)
+            or not isinstance(array_size, int)
+            or array_size != len(array_items)
+            or isinstance(bst_size, bool)
+            or not isinstance(bst_size, int)
+            or bst_size != len(bst_items)
+        ):
+            raise ValueError("playground snapshot structure size is inconsistent")
+
+        playground = cls()
+        playground.array = TokenArray[PlaygroundItem](
+            capacity=capacity,
+            maximum_capacity=MAX_PLAYGROUND_ITEMS,
+        )
+        for item in array_items:
+            playground.array.insert_at(playground.array.size, item)
+        for item in linked_items:
+            playground.linked_list.insert_tail(item)
+        for item, priority, arrival in priority_items:
+            playground.priority_queue.enqueue(
+                item,
+                item.token_id,
+                priority,
+                arrival,
+            )
+        for item in bst_items:
+            playground.bst.insert(item.token_id, item)
+
+        playground._next_array_id = _next_sequence(array_items, "A")
+        playground._next_linked_id = _next_sequence(linked_items, "L")
+        playground._next_priority_id = _next_sequence(
+            [entry[0] for entry in priority_items],
+            "P",
+        )
+        return playground
+
     def array_operation(
         self,
         operation: str,
@@ -47,6 +126,8 @@ class DataStructurePlayground:
         if operation == "insert":
             item_value = _required_value(value)
             insert_index = self.array.size if index is None else index
+            if self.array.size >= MAX_PLAYGROUND_ITEMS:
+                raise ValueError("The array playground limit is 128 items.")
             item = self._new_item("A", self._next_array_id, item_value)
             self.array.insert_at(insert_index, item)
             self._next_array_id += 1
@@ -96,6 +177,8 @@ class DataStructurePlayground:
     ) -> dict[str, object]:
         if operation in ("insert_beginning", "insert_end", "insert_position"):
             item_value = _required_value(value)
+            if self.linked_list.length >= MAX_PLAYGROUND_ITEMS:
+                raise ValueError("The linked-list playground limit is 128 items.")
             item = self._new_item("L", self._next_linked_id, item_value)
             if operation == "insert_beginning":
                 self.linked_list.insert_head(item)
@@ -145,6 +228,8 @@ class DataStructurePlayground:
             item_value = _required_value(value)
             if priority is None:
                 raise ValueError("A priority from 0 to 9 is required.")
+            if self.priority_queue.size >= MAX_PLAYGROUND_ITEMS:
+                raise ValueError("The priority-queue playground limit is 128 items.")
             item = self._new_item("P", self._next_priority_id, item_value)
             self.priority_queue.enqueue(
                 item,
@@ -186,6 +271,11 @@ class DataStructurePlayground:
         if operation == "insert":
             item_key = _required_value(key, "Key")
             item_value = _required_value(value, "Value")
+            if (
+                self.bst.size >= MAX_PLAYGROUND_ITEMS
+                and self.bst.search(item_key) is None
+            ):
+                raise ValueError("The BST playground limit is 128 items.")
             item = PlaygroundItem(token_id=item_key, value=item_value)
             try:
                 self.bst.insert(item_key, item)
@@ -289,3 +379,78 @@ def _required_value(value: str | None, field_name: str = "Value") -> str:
     if value is None or not value.strip():
         raise ValueError(f"{field_name} is required.")
     return value.strip()
+
+
+def _read_items(
+    raw_items: object,
+    required_prefix: str | None,
+    maximum_items: int,
+) -> list[PlaygroundItem]:
+    if not isinstance(raw_items, list) or len(raw_items) > maximum_items:
+        raise ValueError("playground item collection is invalid")
+    items: list[PlaygroundItem] = []
+    seen: set[str] = set()
+    for raw_item in raw_items:
+        if not isinstance(raw_item, Mapping):
+            raise ValueError("playground item must be an object")
+        token_id = raw_item.get("token_id")
+        value = raw_item.get("value")
+        if (
+            not isinstance(token_id, str)
+            or not token_id
+            or len(token_id) > 120
+            or not isinstance(value, str)
+            or len(value) > 120
+            or (required_prefix is not None and not token_id.startswith(required_prefix))
+            or token_id in seen
+        ):
+            raise ValueError("playground item fields are invalid")
+        seen.add(token_id)
+        items.append(PlaygroundItem(token_id=token_id, value=value))
+    return items
+
+
+def _read_priority_items(
+    raw_items: object,
+) -> list[tuple[PlaygroundItem, int, datetime]]:
+    if not isinstance(raw_items, list) or len(raw_items) > MAX_PLAYGROUND_ITEMS:
+        raise ValueError("priority queue snapshot is invalid")
+    items: list[tuple[PlaygroundItem, int, datetime]] = []
+    seen: set[str] = set()
+    for raw_item in raw_items:
+        if not isinstance(raw_item, Mapping):
+            raise ValueError("priority queue entry must be an object")
+        token_id = raw_item.get("token_id")
+        value = raw_item.get("value")
+        priority = raw_item.get("base_priority")
+        arrival_value = raw_item.get("arrival_timestamp")
+        if (
+            not isinstance(token_id, str)
+            or not token_id.startswith("P")
+            or token_id in seen
+            or not isinstance(value, str)
+            or len(value) > 120
+            or isinstance(priority, bool)
+            or not isinstance(priority, int)
+            or not 0 <= priority <= 9
+            or not isinstance(arrival_value, str)
+        ):
+            raise ValueError("priority queue entry fields are invalid")
+        try:
+            arrival = datetime.fromisoformat(arrival_value)
+        except ValueError as exc:
+            raise ValueError("priority queue arrival timestamp is invalid") from exc
+        if arrival.tzinfo is None:
+            raise ValueError("priority queue arrival timestamp must include a timezone")
+        seen.add(token_id)
+        items.append((PlaygroundItem(token_id=token_id, value=value), priority, arrival))
+    return items
+
+
+def _next_sequence(items: list[PlaygroundItem], prefix: str) -> int:
+    maximum = 0
+    for item in items:
+        suffix = item.token_id[len(prefix):]
+        if suffix.isdigit():
+            maximum = max(maximum, int(suffix))
+    return maximum + 1

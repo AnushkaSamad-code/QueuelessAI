@@ -2,7 +2,7 @@
 
 ## Abstract
 
-QueueLess AI is a simulated diagnostic-laboratory platform that combines patient booking, tokenized queues, service counters, custom data structures, and graph-search algorithms. A FastAPI gateway coordinates a React application with an Admin Workspace shared by administrators and staff, and a separate Customer Portal. SQLite persists operational records; the AI visualizer compares manual-bench and automated-analyzer routes on a weighted workflow graph. Counter assignment is a separate rule-based workload decision. BFS, UCS, and A* are implemented over the same graph, and four manual structures support the application and its isolated educational playground.
+QueueLess AI is a simulated diagnostic-laboratory platform that combines patient booking, appointment arrival verification, tokenized queues, service counters, custom data structures, and graph-search algorithms. A FastAPI gateway coordinates a React application with an Admin/Staff Workspace and a separate Customer Portal. SQLite persists operational records, appointments, urgency audit entries, and per-user Data Structures playground snapshots. The AI visualizer compares manual-bench and automated-analyzer routes on a weighted workflow graph. Counter assignment is a separate rule-based workload decision. BFS, UCS, and A* are implemented over the same graph, and four manual structures support the application and its educational playground.
 
 ## 1. Introduction
 
@@ -28,7 +28,7 @@ The system has four logical tiers:
 - **Presentation:** React and Vite with a Customer Portal and one role-aware Admin Workspace shared by staff and administrators.
 - **REST gateway:** FastAPI validation, authentication, role authorization, service orchestration, and JSON responses.
 - **AI engine:** the weighted diagnostic workflow graph, BFS, UCS, A*, admissible shortest-remaining-cost heuristic, and a separate counter-assignment routine.
-- **Data and persistence:** four manual runtime structures, SQLite persistence, and isolated in-memory DS playgrounds.
+- **Data and persistence:** four manual runtime structures, SQLite operational persistence, and isolated user snapshots reconstructed into the DS playground structures.
 
 The implemented token lifecycle is:
 
@@ -47,7 +47,7 @@ Registration, Sample Collection, and Report Collection are graph stages used for
 
 - `TokenArray` provides contiguous active-token and counter records.
 - `ServiceLinkedList` provides per-counter waiting queues and completed history.
-- `SchedulingPriorityQueue` provides a binary min-heap ordered by effective priority and arrival timestamp. Every 15 minutes of waiting improves effective priority by one aging unit.
+- `SchedulingPriorityQueue` provides a binary min-heap. Live tokens are ordered by URGENT, verified APPOINTMENT, then STANDARD priority, followed by arrival timestamp and token ID; live scheduling disables aging to preserve those categories. The playground remains a separate educational structure.
 - `TokenBST` provides token identifier search and three traversals.
 
 Core operations are manually implemented; built-in Python containers are not used as substitutes for these structures.
@@ -72,9 +72,9 @@ Counter allocation is not part of graph search. The rule-based allocator filters
 
 ### Appointment and Playground Scope
 
-The current data model has no appointment table, trusted appointment source, or staff verification workflow. Public booking accepts STANDARD only, rejects client-supplied elevated priority and appointment-verification fields, and legacy APPOINTMENT labels are normalized to STANDARD. Appointment verification and appointment-based priority remain unsupported; no verification records are fabricated.
+Each booking creates an appointment record and unique code linked to its token. A scheduled appointment remains BOOKED until Staff or Admin verifies its code against that token. Verification is one-time and grants APPOINTMENT priority; walk-ins cannot be verified. Customers cannot set priority. Staff/Admin urgency escalation requires a reason, applies only to waiting tokens, and records the old/new priority, actor, reason, and timestamp. The system does not diagnose medical urgency. Scheduled slots are user-provided and are not checked against an external appointment provider or capacity inventory.
 
-The DS playground is isolated per authenticated user in backend memory. It deliberately does not persist because it is an educational scratch space that does not alter operational data; its state resets when the backend process restarts. SQLite schema and existing operational records are not changed by the playground.
+The DS playground is isolated per authenticated Staff/Admin user. Successful operations and playground resets persist validated JSON snapshots to SQLite; snapshots rebuild the four custom structures after backend restart. Reset to Live Queue is a read-only view and does not overwrite scratch data.
 
 ## 5. Implemented Metrics and Evaluation Scope
 
@@ -92,9 +92,9 @@ The test suite checks known waiting-time intervals, invalid-data exclusions, cou
 - Version 1.0 models one laboratory and exactly three counters.
 - Service durations are estimates, not instrument telemetry.
 - Manual/automated route weights are educational estimates, not operational route selection or live analyzer availability.
-- Appointment time-slot verification and appointment-based priority are unsupported until a trusted record source and review workflow exist.
+- Scheduled appointment slots are not checked against an external booking service or slot-capacity inventory.
 - Counter assignment is a transparent rule-based heuristic, not a proof of globally optimal allocation.
-- The DS playground does not retain state across backend restarts.
+- DS playground persistence is per user; snapshots are educational data and are not live operational records.
 - SQLite is suitable for the local academic deployment but not a demonstrated multi-site production database.
 - The system does not diagnose illness, interpret specimens, issue medical advice, or integrate with an electronic health record.
 - A* quality depends on the graph and heuristic assumptions; invalid or stale duration data can reduce decision quality.
@@ -114,4 +114,4 @@ Each extension requires a revised SRS, migration plan, threat model, and regress
 
 ## 8. Conclusion
 
-QueueLess AI provides an integrated academic demonstration of patient token operations, role-based access, waiting-time analytics, four manual data structures, and three graph-search algorithms. The workflow now contrasts a shorter manual route against a lower-cost automated route so BFS, UCS, and A* exhibit their different objectives. The route weights are instructional assumptions, not clinical or operational recommendations. Appointment verification, data-driven route weights, globally optimized counter scheduling, persistent DS playground state, and comparative load benchmarks remain future work.
+QueueLess AI provides an integrated academic demonstration of appointment/token operations, role-based access, waiting-time analytics, four manual data structures, and three graph-search algorithms. The workflow contrasts a shorter manual route against a lower-cost automated route so BFS, UCS, and A* exhibit their different objectives. Staff verify scheduled arrivals and may record auditable urgency escalations; these actions do not make clinical decisions. Route weights remain instructional estimates, counter allocation remains a rule-based heuristic, and external slot inventory, globally optimized counter scheduling, and comparative load benchmarks remain future work.

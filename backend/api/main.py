@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import hashlib
 import hmac
+import logging
 import math
 import os
 import secrets
@@ -20,11 +21,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
+logger = logging.getLogger(__name__)
+
 try:
     from backend.ds.custom_array import TokenArray
     from backend.ds.linked_list import ServiceLinkedList
     from backend.ds.priority_queue import SchedulingPriorityQueue
-    from backend.ds.bst import TokenBST
+    from backend.ds.bst import BSTNode, TokenBST
     from backend.ds.playground import (
         DataStructurePlayground,
         DuplicateStructureItem,
@@ -50,7 +53,7 @@ except ImportError:
     from backend.ds.custom_array import TokenArray
     from backend.ds.linked_list import ServiceLinkedList
     from backend.ds.priority_queue import SchedulingPriorityQueue
-    from backend.ds.bst import TokenBST
+    from backend.ds.bst import BSTNode, TokenBST
     from backend.ds.playground import (
         DataStructurePlayground,
         DuplicateStructureItem,
@@ -82,7 +85,15 @@ class BookRequest(BaseModel):
 
     customer_name: str = Field(min_length=1, max_length=120)
     service_id: str = Field(min_length=1, max_length=32)
-    priority_level: Literal["STANDARD"] = "STANDARD"
+    scheduled_at: datetime | None = None
+
+
+class VerifyAppointmentRequest(BaseModel):
+    appointment_code: str = Field(min_length=1, max_length=32)
+
+
+class EscalateTokenRequest(BaseModel):
+    reason: str = Field(min_length=5, max_length=500)
 
 
 class SearchRequest(BaseModel):
@@ -274,6 +285,7 @@ class QueueLessState:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         self.lock = RLock()
         self.ds_playgrounds: dict[int, DataStructurePlayground] = {}
+        self.appointments: dict[str, dict[str, object]] = {}
         self.seed = json.loads(SEED_PATH.read_text(encoding="utf-8"))
         self.services = {
             service["service_id"]: service
@@ -294,7 +306,9 @@ class QueueLessState:
         }
         self.array = TokenArray[dict[str, object]](capacity=16, maximum_capacity=999)
         self.bst = TokenBST[dict[str, object]]()
-        self.priority_queue = SchedulingPriorityQueue[dict[str, object]]()
+        self.priority_queue = SchedulingPriorityQueue[dict[str, object]](
+            aging_interval_minutes=None
+        )
         self.counter_lists = {
             counter["counter_id"]: ServiceLinkedList[dict[str, object]]()
             for counter in self.seed["counters"]
@@ -368,6 +382,41 @@ class QueueLessState:
                     token_hash TEXT PRIMARY KEY,
                     user_id INTEGER NOT NULL,
                     created_at TEXT NOT NULL,
+                    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS appointments (
+                    appointment_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    appointment_code TEXT NOT NULL UNIQUE,
+                    token_id TEXT NOT NULL UNIQUE,
+                    owner_user_id INTEGER,
+                    scheduled_at TEXT,
+                    status TEXT NOT NULL CHECK(
+                        status IN ('BOOKED', 'VERIFIED', 'CANCELLED', 'WALK_IN')
+                    ),
+                    verified_by_user_id INTEGER,
+                    verified_at TEXT,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(token_id) REFERENCES tokens(token_id),
+                    FOREIGN KEY(owner_user_id) REFERENCES users(id) ON DELETE SET NULL,
+                    FOREIGN KEY(verified_by_user_id) REFERENCES users(id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_appointments_owner
+                    ON appointments(owner_user_id, appointment_id);
+                CREATE TABLE IF NOT EXISTS token_priority_audit (
+                    audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    token_id TEXT NOT NULL,
+                    old_priority TEXT NOT NULL,
+                    new_priority TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    changed_by_user_id INTEGER NOT NULL,
+                    changed_at TEXT NOT NULL,
+                    FOREIGN KEY(token_id) REFERENCES tokens(token_id),
+                    FOREIGN KEY(changed_by_user_id) REFERENCES users(id)
+                );
+                CREATE TABLE IF NOT EXISTS ds_playground_state (
+                    user_id INTEGER PRIMARY KEY,
+                    snapshot_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
                     FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
                 """
@@ -508,11 +557,33 @@ class QueueLessState:
     def _hydrate_seeded_state(self) -> None:
         now = datetime.now(timezone.utc)
         with self._connect() as connection:
+            appointment_rows = connection.execute(
+                "SELECT * FROM appointments ORDER BY appointment_id"
+            ).fetchall()
             db_tokens = connection.execute(
                 "SELECT * FROM tokens ORDER BY token_id"
             ).fetchall()
+        for row in appointment_rows:
+            self.appointments[str(row["token_id"])] = {
+                "appointment_code": str(row["appointment_code"]),
+                "token_id": str(row["token_id"]),
+                "owner_user_id": row["owner_user_id"],
+                "scheduled_at": row["scheduled_at"],
+                "status": str(row["status"]),
+                "verified_by_user_id": row["verified_by_user_id"],
+                "verified_at": row["verified_at"],
+                "created_at": str(row["created_at"]),
+            }
         for row in db_tokens:
-            self._hydrate_token(dict(row))
+            token = dict(row)
+            appointment = self.appointments.get(str(token["token_id"]))
+            token.update(self._token_appointment_fields(appointment))
+            if (
+                str(token["priority_level"]) == "APPOINTMENT"
+                and (appointment is None or appointment["status"] != "VERIFIED")
+            ):
+                token["priority_level"] = "STANDARD"
+            self._hydrate_token(token)
 
         if db_tokens:
             return
@@ -543,7 +614,11 @@ class QueueLessState:
                 token["assigned_path"] = json.loads(token["assigned_path"])
             except json.JSONDecodeError:
                 token["assigned_path"] = []
-        # No verified-appointment model exists, so legacy labels cannot grant priority.
+        if (
+            token["priority_level"] == "APPOINTMENT"
+            and token.get("appointment_status") != "VERIFIED"
+        ):
+            token["priority_level"] = "STANDARD"
         token["priority_level"] = QueueLessState._normalized_priority_level(
             str(token["priority_level"])
         )
@@ -569,7 +644,33 @@ class QueueLessState:
             )
             self.counter_lists[counter_id].insert_tail(token)
 
+    @staticmethod
+    def _token_appointment_fields(
+        appointment: dict[str, object] | None,
+    ) -> dict[str, object]:
+        if appointment is None:
+            return {
+                "appointment_code": None,
+                "scheduled_at": None,
+                "appointment_status": "NOT_SCHEDULED",
+            }
+        return {
+            "appointment_code": appointment["appointment_code"],
+            "scheduled_at": appointment["scheduled_at"],
+            "appointment_status": appointment["status"],
+        }
+
     def _insert_runtime_token(self, token: dict[str, object]) -> None:
+        if "appointment_code" not in token:
+            token.update(self._token_appointment_fields(None))
+        token["priority_level"] = self._normalized_priority_level(
+            str(token["priority_level"])
+        )
+        if (
+            token["priority_level"] == "APPOINTMENT"
+            and token.get("appointment_status") != "VERIFIED"
+        ):
+            token["priority_level"] = "STANDARD"
         existing = self.array.linear_search(
             lambda record: record["token_id"] == token["token_id"]
         )
@@ -592,6 +693,221 @@ class QueueLessState:
             arrival,
         )
         self.counter_lists[counter_id].insert_tail(token)
+
+    def _persist_booking(
+        self,
+        token: dict[str, object],
+        scheduled_at: str | None,
+        owner_user_id: int | None,
+        created_at: str,
+    ) -> dict[str, object]:
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            latest_id = int(
+                connection.execute(
+                    "SELECT COALESCE(MAX(appointment_id), 0) FROM appointments"
+                ).fetchone()[0]
+            )
+            appointment_id = latest_id + 1
+            code_number = max(1000, latest_id) + 1
+            appointment_code = f"APT-{code_number}"
+            while connection.execute(
+                "SELECT 1 FROM appointments WHERE appointment_code = ?",
+                (appointment_code,),
+            ).fetchone():
+                code_number += 1
+                appointment_code = f"APT-{code_number}"
+            appointment_status = "BOOKED" if scheduled_at is not None else "WALK_IN"
+            connection.execute(
+                """
+                INSERT INTO tokens(
+                    token_id, customer_name, service_id, priority_level,
+                    status, counter_id, assigned_path, eta_min,
+                    arrival_timestamp, updated_at, service_started_at, completed_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    token["token_id"],
+                    token["customer_name"],
+                    token["service_id"],
+                    token["priority_level"],
+                    token["status"],
+                    token["counter_id"],
+                    json.dumps(token["assigned_path"]),
+                    float(token["eta_min"]),
+                    token["arrival_timestamp"],
+                    token["updated_at"],
+                    token.get("service_started_at"),
+                    token.get("completed_at"),
+                ),
+            )
+            connection.execute(
+                """
+                INSERT INTO appointments(
+                    appointment_id, appointment_code, token_id, owner_user_id,
+                    scheduled_at, status, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    appointment_id,
+                    appointment_code,
+                    token["token_id"],
+                    owner_user_id,
+                    scheduled_at,
+                    appointment_status,
+                    created_at,
+                ),
+            )
+        appointment = {
+            "appointment_code": appointment_code,
+            "token_id": str(token["token_id"]),
+            "owner_user_id": owner_user_id,
+            "scheduled_at": scheduled_at,
+            "status": appointment_status,
+            "verified_by_user_id": None,
+            "verified_at": None,
+            "created_at": created_at,
+        }
+        self.appointments[str(token["token_id"])] = appointment
+        token.update(self._token_appointment_fields(appointment))
+        return appointment
+
+    def verify_appointment(
+        self,
+        token_id: str,
+        appointment_code: str,
+        verifier: dict[str, object],
+    ) -> dict[str, object]:
+        token = self.bst.search(token_id)
+        if token is None:
+            raise HTTPException(status_code=404, detail="Token not found")
+        appointment = self.appointments.get(token_id)
+        if (
+            appointment is None
+            or str(appointment["appointment_code"]).casefold()
+            != appointment_code.strip().casefold()
+        ):
+            raise HTTPException(status_code=404, detail="Appointment code does not match this token")
+        if appointment["status"] == "CANCELLED":
+            raise HTTPException(status_code=409, detail="Cancelled appointments cannot be verified")
+        if appointment["status"] != "BOOKED":
+            raise HTTPException(status_code=409, detail="Appointment is not awaiting arrival verification")
+        if not appointment["scheduled_at"]:
+            raise HTTPException(status_code=409, detail="Walk-in bookings are not appointment-eligible")
+        if token["status"] != "S3_WAITING":
+            raise HTTPException(status_code=409, detail="Only waiting tokens can be verified")
+        if not self.priority_queue.contains(token_id):
+            raise RuntimeError(f"waiting token {token_id} is missing from priority queue")
+
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
+                """
+                UPDATE appointments SET status = 'VERIFIED',
+                    verified_by_user_id = ?, verified_at = ?
+                WHERE token_id = ? AND appointment_code = ? AND status = 'BOOKED'
+                """,
+                (
+                    int(verifier["id"]),
+                    now,
+                    token_id,
+                    str(appointment["appointment_code"]),
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise HTTPException(status_code=409, detail="Appointment is no longer awaiting verification")
+            connection.execute(
+                """
+                UPDATE tokens SET priority_level = 'APPOINTMENT', updated_at = ?
+                WHERE token_id = ? AND status = 'S3_WAITING'
+                """,
+                (now, token_id),
+            )
+
+        appointment.update(
+            {
+                "status": "VERIFIED",
+                "verified_by_user_id": int(verifier["id"]),
+                "verified_at": now,
+            }
+        )
+        token.update(
+            {
+                "priority_level": "APPOINTMENT",
+                "appointment_status": "VERIFIED",
+                "updated_at": now,
+            }
+        )
+        self.priority_queue.update_priority(
+            token_id,
+            self._base_priority("APPOINTMENT"),
+        )
+        return {"token": token, "appointment": self._public_appointment(appointment)}
+
+    def escalate_urgency(
+        self,
+        token_id: str,
+        reason: str,
+        actor: dict[str, object],
+    ) -> dict[str, object]:
+        token = self.bst.search(token_id)
+        if token is None:
+            raise HTTPException(status_code=404, detail="Token not found")
+        if token["status"] != "S3_WAITING":
+            raise HTTPException(status_code=409, detail="Only waiting tokens can be escalated")
+        if token["priority_level"] == "URGENT":
+            raise HTTPException(status_code=409, detail="Token is already marked urgent")
+        if not self.priority_queue.contains(token_id):
+            raise RuntimeError(f"waiting token {token_id} is missing from priority queue")
+
+        clean_reason = reason.strip()
+        if not clean_reason:
+            raise HTTPException(status_code=422, detail="An escalation reason is required")
+        old_priority = str(token["priority_level"])
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
+                """
+                UPDATE tokens SET priority_level = 'URGENT', updated_at = ?
+                WHERE token_id = ? AND status = 'S3_WAITING'
+                """,
+                (now, token_id),
+            )
+            if cursor.rowcount != 1:
+                raise HTTPException(status_code=409, detail="Token is no longer waiting")
+            connection.execute(
+                """
+                INSERT INTO token_priority_audit(
+                    token_id, old_priority, new_priority, reason,
+                    changed_by_user_id, changed_at
+                )
+                VALUES (?, ?, 'URGENT', ?, ?, ?)
+                """,
+                (token_id, old_priority, clean_reason, int(actor["id"]), now),
+            )
+
+        token.update({"priority_level": "URGENT", "updated_at": now})
+        self.priority_queue.update_priority(token_id, self._base_priority("URGENT"))
+        return {"token": token, "audit": {"reason": clean_reason, "changed_at": now}}
+
+    @staticmethod
+    def _public_appointment(
+        appointment: dict[str, object],
+        include_code: bool = True,
+    ) -> dict[str, object]:
+        public_appointment = {
+            "token_id": appointment["token_id"],
+            "scheduled_at": appointment["scheduled_at"],
+            "status": appointment["status"],
+            "verified_at": appointment["verified_at"],
+        }
+        if include_code:
+            public_appointment["appointment_code"] = appointment["appointment_code"]
+        return public_appointment
 
     def _persist_token(self, token: dict[str, object]) -> None:
         with self._connect() as connection:
@@ -635,11 +951,11 @@ class QueueLessState:
     @staticmethod
     def _base_priority(priority_level: str) -> int:
         normalized = QueueLessState._normalized_priority_level(priority_level)
-        return {"STANDARD": 2, "PRIORITY": 0}[normalized]
+        return {"URGENT": 0, "APPOINTMENT": 1, "STANDARD": 2}[normalized]
 
     @staticmethod
     def _normalized_priority_level(priority_level: str) -> str:
-        return "STANDARD" if priority_level == "APPOINTMENT" else priority_level
+        return priority_level if priority_level in {"URGENT", "APPOINTMENT", "STANDARD"} else "STANDARD"
 
     def _recommend_counter(self, service_id: str) -> dict[str, object]:
         if service_id not in self.services:
@@ -975,6 +1291,75 @@ class QueueLessState:
             },
         }
 
+    def live_playground_snapshot(self) -> dict[str, object]:
+        tokens = list(self.array.traverse())
+        live_items = [
+            {
+                "token_id": str(token["token_id"]),
+                "value": f"{token['customer_name']} · {token['status']}",
+            }
+            for token in tokens
+        ]
+        now = datetime.now(timezone.utc)
+        priority_items = []
+        for entry in self.priority_queue.to_heap_snapshot(now):
+            token = self.bst.search(str(entry["token_id"]))
+            if token is None:
+                raise RuntimeError(f"scheduled token {entry['token_id']} is missing from BST")
+            priority_items.append(
+                {
+                    **entry,
+                    "value": f"{token['customer_name']} · {token['status']}",
+                }
+            )
+
+        def tree_snapshot(
+            node: BSTNode[dict[str, object]] | None,
+        ) -> dict[str, object] | None:
+            if node is None:
+                return None
+            return {
+                "key": node.token_id,
+                "value": f"{node.payload['customer_name']} · {node.payload['status']}",
+                "left": tree_snapshot(node.left),
+                "right": tree_snapshot(node.right),
+            }
+
+        def traversal_items(
+            traversal: Sequence[dict[str, object]],
+        ) -> list[dict[str, str]]:
+            return [
+                {
+                    "token_id": str(token["token_id"]),
+                    "value": f"{token['customer_name']} · {token['status']}",
+                }
+                for token in traversal
+            ]
+
+        return {
+            "array": {
+                "size": len(live_items),
+                "capacity": max(16, len(live_items)),
+                "elements": live_items,
+            },
+            "linked_list": [
+                {
+                    "token_id": str(token["token_id"]),
+                    "value": f"{token['customer_name']} · {token['status']}",
+                }
+                for linked in self.counter_lists.values()
+                for token in linked.traverse()
+            ],
+            "priority_queue": priority_items,
+            "bst": {
+                "size": self.bst.size,
+                "root": tree_snapshot(self.bst.root),
+                "inorder": traversal_items(list(self.bst.inorder())),
+                "preorder": traversal_items(list(self.bst.preorder())),
+                "postorder": traversal_items(list(self.bst.postorder())),
+            },
+        }
+
 
 runtime = QueueLessState()
 app = FastAPI(title="QueueLess AI", version="1.0")
@@ -1006,6 +1391,26 @@ def current_user(
 ) -> dict[str, object]:
     if credentials is None:
         raise HTTPException(status_code=401, detail="Authentication required")
+    token_hash = hashlib.sha256(credentials.credentials.encode("utf-8")).hexdigest()
+    with runtime._connect() as connection:
+        row = connection.execute(
+            """
+            SELECT users.id, users.full_name, users.email, users.role
+            FROM sessions JOIN users ON users.id = sessions.user_id
+            WHERE sessions.token_hash = ?
+            """,
+            (token_hash,),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=401, detail="Invalid or expired session")
+    return dict(row)
+
+
+def optional_current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> dict[str, object] | None:
+    if credentials is None:
+        return None
     token_hash = hashlib.sha256(credentials.credentials.encode("utf-8")).hexdigest()
     with runtime._connect() as connection:
         row = connection.execute(
@@ -1395,7 +1800,10 @@ def get_state(
 
 
 @app.post("/api/tokens/book")
-def book_token(request: BookRequest) -> dict[str, object]:
+def book_token(
+    request: BookRequest,
+    user: dict[str, object] | None = Depends(optional_current_user),
+) -> dict[str, object]:
     with runtime.lock:
         service_id = request.service_id.strip()
         customer_name = _clean_required_name(request.customer_name, "Patient name")
@@ -1415,6 +1823,20 @@ def book_token(request: BookRequest) -> dict[str, object]:
             raise HTTPException(status_code=409, detail="Token range Q101-Q999 exhausted")
 
         now = datetime.now(timezone.utc)
+        scheduled_at: str | None = None
+        if request.scheduled_at is not None:
+            if request.scheduled_at.tzinfo is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Scheduled time must include a timezone",
+                )
+            scheduled_time = request.scheduled_at.astimezone(timezone.utc)
+            if scheduled_time <= now:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Scheduled time must be in the future",
+                )
+            scheduled_at = scheduled_time.isoformat()
         recommendation = runtime._recommend_counter(service_id)
         token: dict[str, object] = {
             "token_id": token_id,
@@ -1430,10 +1852,21 @@ def book_token(request: BookRequest) -> dict[str, object]:
             "service_started_at": None,
             "completed_at": None,
         }
-        runtime._persist_token(token)
+        owner_user_id = (
+            int(user["id"])
+            if user is not None and user["role"] == "CUSTOMER"
+            else None
+        )
+        appointment = runtime._persist_booking(
+            token,
+            scheduled_at,
+            owner_user_id,
+            now.isoformat(),
+        )
         runtime._insert_runtime_token(token)
         return {
             "token": token,
+            "appointment": runtime._public_appointment(appointment),
             "recommendation": recommendation,
         }
 
@@ -1445,6 +1878,7 @@ def get_token(token_id: str) -> dict[str, object]:
         if token is None:
             raise HTTPException(status_code=404, detail="Token not found")
         public_token = dict(token)
+        public_token.pop("appointment_code", None)
         is_completed = token["status"] == "S6_COMPLETED"
         eta_min = (
             float(token["eta_min"])
@@ -1459,7 +1893,67 @@ def get_token(token_id: str) -> dict[str, object]:
             "token": public_token,
             "optimal_path": optimal_path,
             "eta_min": eta_min,
+            "appointment": runtime._public_appointment(appointment, include_code=False)
+            if (appointment := runtime.appointments.get(token_id))
+            else None,
         }
+
+
+@app.get("/api/me/appointments")
+def get_my_appointments(
+    user: dict[str, object] = Depends(require_roles("CUSTOMER")),
+) -> list[dict[str, object]]:
+    with runtime._connect() as connection:
+        rows = connection.execute(
+            """
+            SELECT a.appointment_code, a.token_id, a.scheduled_at, a.status,
+                a.verified_at, t.customer_name, t.service_id, t.status AS token_status,
+                t.priority_level, t.eta_min
+            FROM appointments a JOIN tokens t ON t.token_id = a.token_id
+            WHERE a.owner_user_id = ?
+            ORDER BY a.appointment_id DESC
+            """,
+            (int(user["id"]),),
+        ).fetchall()
+    return [
+        {
+            "appointment_code": str(row["appointment_code"]),
+            "token_id": str(row["token_id"]),
+            "scheduled_at": row["scheduled_at"],
+            "status": str(row["status"]),
+            "verified_at": row["verified_at"],
+            "customer_name": str(row["customer_name"]),
+            "service_id": str(row["service_id"]),
+            "token_status": str(row["token_status"]),
+            "priority_level": str(row["priority_level"]),
+            "eta_min": (
+                float(row["eta_min"])
+                if row["token_status"] == "S3_WAITING"
+                else None
+            ),
+        }
+        for row in rows
+    ]
+
+
+@app.post("/api/tokens/{token_id}/verify")
+def verify_appointment(
+    token_id: str,
+    request: VerifyAppointmentRequest,
+    user: dict[str, object] = Depends(require_roles("STAFF", "ADMIN")),
+) -> dict[str, object]:
+    with runtime.lock:
+        return runtime.verify_appointment(token_id, request.appointment_code, user)
+
+
+@app.post("/api/tokens/{token_id}/escalate")
+def escalate_token(
+    token_id: str,
+    request: EscalateTokenRequest,
+    user: dict[str, object] = Depends(require_roles("STAFF", "ADMIN")),
+) -> dict[str, object]:
+    with runtime.lock:
+        return runtime.escalate_urgency(token_id, request.reason, user)
 
 
 @app.post("/api/counters/{counter_id}/next")
@@ -1523,9 +2017,44 @@ def _playground_for_user(user: dict[str, object]) -> DataStructurePlayground:
     user_id = int(user["id"])
     playground = runtime.ds_playgrounds.get(user_id)
     if playground is None:
+        with runtime._connect() as connection:
+            row = connection.execute(
+                "SELECT snapshot_json FROM ds_playground_state WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
         playground = DataStructurePlayground()
+        if row is not None:
+            try:
+                playground = DataStructurePlayground.from_snapshot(
+                    json.loads(str(row["snapshot_json"]))
+                )
+            except (json.JSONDecodeError, ValueError) as exc:
+                logger.warning(
+                    "Ignoring invalid DS playground snapshot for user id %s: %s",
+                    user_id,
+                    exc,
+                )
         runtime.ds_playgrounds[user_id] = playground
     return playground
+
+
+def _persist_playground(user_id: int, snapshot: dict[str, object]) -> None:
+    serialized = json.dumps(snapshot, allow_nan=False)
+    with runtime._connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO ds_playground_state(user_id, snapshot_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                snapshot_json = excluded.snapshot_json,
+                updated_at = excluded.updated_at
+            """,
+            (
+                user_id,
+                serialized,
+                datetime.now(timezone.utc).isoformat(),
+            ),
+        )
 
 
 def _run_playground_operation(
@@ -1533,9 +2062,11 @@ def _run_playground_operation(
     operation: Callable[[DataStructurePlayground], dict[str, object]],
 ) -> dict[str, object]:
     with runtime.lock:
+        user_id = int(user["id"])
         playground = _playground_for_user(user)
+        previous_snapshot = playground.snapshot()
         try:
-            return operation(playground)
+            result = operation(playground)
         except DuplicateStructureItem as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except KeyError as exc:
@@ -1546,6 +2077,17 @@ def _run_playground_operation(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        try:
+            _persist_playground(user_id, result["snapshot"])
+        except sqlite3.Error as exc:
+            runtime.ds_playgrounds[user_id] = DataStructurePlayground.from_snapshot(
+                previous_snapshot
+            )
+            raise HTTPException(
+                status_code=500,
+                detail="Operation was rolled back because the playground snapshot could not be saved",
+            ) from exc
+        return result
 
 
 @app.get("/api/ds/playground")
@@ -1554,6 +2096,32 @@ def get_ds_playground(
 ) -> dict[str, object]:
     with runtime.lock:
         return _playground_for_user(user).snapshot()
+
+
+@app.get("/api/ds/live")
+def get_live_ds_snapshot(
+    _user: dict[str, object] = Depends(require_roles("STAFF", "ADMIN")),
+) -> dict[str, object]:
+    with runtime.lock:
+        return runtime.live_playground_snapshot()
+
+
+@app.post("/api/ds/playground/reset")
+def reset_ds_playground(
+    user: dict[str, object] = Depends(require_roles("STAFF", "ADMIN")),
+) -> dict[str, object]:
+    with runtime.lock:
+        playground = DataStructurePlayground()
+        snapshot = playground.snapshot()
+        try:
+            _persist_playground(int(user["id"]), snapshot)
+        except sqlite3.Error as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Could not save the reset playground state",
+            ) from exc
+        runtime.ds_playgrounds[int(user["id"])] = playground
+        return snapshot
 
 
 @app.post("/api/ds/playground/array")
@@ -1620,7 +2188,7 @@ def operate_bst_playground(
 
 @app.get("/api/reports/summary")
 def reports_summary(
-    _user: dict[str, object] = Depends(require_roles("STAFF", "ADMIN")),
+    _user: dict[str, object] = Depends(require_roles("ADMIN")),
 ) -> dict[str, object]:
     with runtime.lock:
         tokens = list(runtime.array.traverse())

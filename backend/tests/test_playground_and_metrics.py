@@ -4,7 +4,7 @@ import ctypes
 import importlib
 import os
 from collections.abc import Iterator
-from pathlib import Path
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -173,6 +173,38 @@ def test_data_structure_playground_executes_manual_operations() -> None:
         playground.bst_operation("insert", key="A", value="duplicate")
 
 
+def test_playground_item_limits_match_snapshot_restore_limits() -> None:
+    playground = DataStructurePlayground()
+    for index in range(128):
+        playground.array_operation("insert", f"array-{index}")
+        playground.linked_list_operation("insert_end", f"list-{index}")
+        playground.priority_queue_operation(
+            "enqueue",
+            f"queue-{index}",
+            priority=index % 10,
+        )
+        playground.bst_operation(
+            "insert",
+            key=f"K{index:03d}",
+            value=f"tree-{index}",
+        )
+
+    with pytest.raises(ValueError):
+        playground.array_operation("insert", "overflow")
+    with pytest.raises(ValueError):
+        playground.linked_list_operation("insert_end", "overflow")
+    with pytest.raises(ValueError):
+        playground.priority_queue_operation("enqueue", "overflow", priority=1)
+    with pytest.raises(ValueError):
+        playground.bst_operation("insert", key="overflow", value="overflow")
+
+    restored = DataStructurePlayground.from_snapshot(playground.snapshot())
+    assert restored.array.size == 128
+    assert restored.linked_list.length == 128
+    assert restored.priority_queue.size == 128
+    assert restored.bst.size == 128
+
+
 @pytest.fixture(scope="module", autouse=True)
 def isolated_database(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Any]:
     previous_path = os.environ.get("QUEUELESS_DB_PATH")
@@ -265,11 +297,13 @@ def test_booking_policy_and_completed_token_response(
     ):
         assert client.post("/api/tokens/book", json=unsupported).status_code == 422
     assert all(
-        token["priority_level"] != "APPOINTMENT"
+        token["priority_level"] in {"STANDARD", "APPOINTMENT", "URGENT"}
         for token in api.runtime.array.traverse()
     )
-    assert api.runtime._normalized_priority_level("APPOINTMENT") == "STANDARD"
-    assert api.runtime._base_priority("APPOINTMENT") == api.runtime._base_priority("STANDARD")
+    assert api.runtime._normalized_priority_level("APPOINTMENT") == "APPOINTMENT"
+    assert api.runtime._normalized_priority_level("PRIORITY") == "STANDARD"
+    assert api.runtime._base_priority("URGENT") < api.runtime._base_priority("APPOINTMENT")
+    assert api.runtime._base_priority("APPOINTMENT") < api.runtime._base_priority("STANDARD")
 
     booked = client.post("/api/tokens/book", json=payload)
     assert booked.status_code == 200
@@ -349,6 +383,236 @@ def test_data_structure_playground_isolated_per_authenticated_user(
         json={"operation": "delete", "index": 9},
     )
     assert invalid_position.status_code == 422
+
+
+def test_appointment_verification_priority_and_audit_workflow(
+    isolated_api: tuple[Any, Any, dict[str, str]],
+) -> None:
+    client, api, admin_headers = isolated_api
+    service_id, counter_id = _create_exclusive_service_and_counter(
+        client,
+        api,
+        admin_headers,
+        "APPOINTMENT-FLOW",
+    )
+    customer_signup = client.post(
+        "/api/auth/signup",
+        json={
+            "full_name": "Appointment Flow Customer",
+            "email": "appointment-flow@queueless.ai",
+            "password": "appointment-flow-pass",
+        },
+    )
+    assert customer_signup.status_code == 200
+    customer_headers = {
+        "Authorization": f"Bearer {customer_signup.json()['access_token']}"
+    }
+    staff_login = client.post(
+        "/api/auth/login",
+        json={"email": "staff@queueless.ai", "password": "staff123"},
+    )
+    assert staff_login.status_code == 200
+    staff_headers = {
+        "Authorization": f"Bearer {staff_login.json()['access_token']}"
+    }
+
+    scheduled_at = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    appointment_booking = client.post(
+        "/api/tokens/book",
+        headers=customer_headers,
+        json={
+            "customer_name": "Appointment Flow Customer",
+            "service_id": service_id,
+            "scheduled_at": scheduled_at,
+        },
+    )
+    assert appointment_booking.status_code == 200
+    appointment_data = appointment_booking.json()["appointment"]
+    appointment_token = appointment_booking.json()["token"]
+    assert appointment_data["status"] == "BOOKED"
+    assert appointment_data["appointment_code"].startswith("APT-")
+    assert appointment_token["priority_level"] == "STANDARD"
+    tracked = client.get(f"/api/tokens/{appointment_token['token_id']}")
+    assert tracked.status_code == 200
+    assert "appointment_code" not in tracked.json()["token"]
+    assert "appointment_code" not in tracked.json()["appointment"]
+
+    appointments_for_customer = client.get(
+        "/api/me/appointments",
+        headers=customer_headers,
+    )
+    assert appointments_for_customer.status_code == 200
+    assert [
+        item["appointment_code"] for item in appointments_for_customer.json()
+    ] == [appointment_data["appointment_code"]]
+    assert client.get("/api/me/appointments", headers=staff_headers).status_code == 403
+    assert client.post(
+        f"/api/tokens/{appointment_token['token_id']}/verify",
+        headers=customer_headers,
+        json={"appointment_code": appointment_data["appointment_code"]},
+    ).status_code == 403
+    assert client.post(
+        f"/api/tokens/{appointment_token['token_id']}/verify",
+        headers=staff_headers,
+        json={"appointment_code": "APT-UNRELATED"},
+    ).status_code == 404
+
+    verified = client.post(
+        f"/api/tokens/{appointment_token['token_id']}/verify",
+        headers=staff_headers,
+        json={"appointment_code": appointment_data["appointment_code"]},
+    )
+    assert verified.status_code == 200
+    assert verified.json()["appointment"]["status"] == "VERIFIED"
+    assert verified.json()["token"]["priority_level"] == "APPOINTMENT"
+    assert client.post(
+        f"/api/tokens/{appointment_token['token_id']}/verify",
+        headers=staff_headers,
+        json={"appointment_code": appointment_data["appointment_code"]},
+    ).status_code == 409
+
+    walk_in_booking = client.post(
+        "/api/tokens/book",
+        json={"customer_name": "Walk In Customer", "service_id": service_id},
+    )
+    urgent_booking = client.post(
+        "/api/tokens/book",
+        json={"customer_name": "Urgency Review Customer", "service_id": service_id},
+    )
+    assert walk_in_booking.status_code == urgent_booking.status_code == 200
+    walk_in = walk_in_booking.json()
+    urgent = urgent_booking.json()
+    assert walk_in["appointment"]["status"] == "WALK_IN"
+    assert client.post(
+        f"/api/tokens/{walk_in['token']['token_id']}/verify",
+        headers=staff_headers,
+        json={"appointment_code": walk_in["appointment"]["appointment_code"]},
+    ).status_code == 409
+
+    escalation_url = f"/api/tokens/{urgent['token']['token_id']}/escalate"
+    assert client.post(
+        escalation_url,
+        headers=customer_headers,
+        json={"reason": "Staff reviewed case"},
+    ).status_code == 403
+    assert client.post(
+        escalation_url,
+        headers=staff_headers,
+        json={"reason": "   "},
+    ).status_code == 422
+    escalated = client.post(
+        escalation_url,
+        headers=staff_headers,
+        json={"reason": "Staff reviewed and approved priority."},
+    )
+    assert escalated.status_code == 200
+    assert escalated.json()["token"]["priority_level"] == "URGENT"
+    with api.runtime._connect() as connection:
+        audit = connection.execute(
+            """
+            SELECT a.old_priority, a.new_priority, a.reason, a.changed_at,
+                u.email AS actor_email
+            FROM token_priority_audit a
+            JOIN users u ON u.id = a.changed_by_user_id
+            WHERE a.token_id = ?
+            """,
+            (urgent["token"]["token_id"],),
+        ).fetchone()
+    assert audit["old_priority"] == "STANDARD"
+    assert audit["new_priority"] == "URGENT"
+    assert audit["reason"] == "Staff reviewed and approved priority."
+    assert audit["actor_email"] == "staff@queueless.ai"
+    assert audit["changed_at"]
+    assert client.post(
+        escalation_url,
+        headers=staff_headers,
+        json={"reason": "Repeated escalation"},
+    ).status_code == 409
+
+    called = client.post(
+        f"/api/counters/{counter_id}/next",
+        headers=admin_headers,
+    )
+    assert called.json()["token"]["token_id"] == urgent["token"]["token_id"]
+    assert client.post(f"/api/counters/{counter_id}/start", headers=admin_headers).status_code == 200
+    assert client.post(f"/api/counters/{counter_id}/complete", headers=admin_headers).status_code == 200
+    called = client.post(
+        f"/api/counters/{counter_id}/next",
+        headers=admin_headers,
+    )
+    assert called.json()["token"]["token_id"] == appointment_token["token_id"]
+    assert client.post(f"/api/counters/{counter_id}/start", headers=admin_headers).status_code == 200
+    assert client.post(f"/api/counters/{counter_id}/complete", headers=admin_headers).status_code == 200
+    called = client.post(
+        f"/api/counters/{counter_id}/next",
+        headers=admin_headers,
+    )
+    assert called.json()["token"]["token_id"] == walk_in["token"]["token_id"]
+
+    cancelled_booking = client.post(
+        "/api/tokens/book",
+        json={
+            "customer_name": "Cancelled Appointment Customer",
+            "service_id": service_id,
+            "scheduled_at": scheduled_at,
+        },
+    )
+    assert cancelled_booking.status_code == 200
+    cancelled_token_id = cancelled_booking.json()["token"]["token_id"]
+    with api.runtime._connect() as connection:
+        connection.execute(
+            "UPDATE appointments SET status = 'CANCELLED' WHERE token_id = ?",
+            (cancelled_token_id,),
+        )
+    api.runtime.appointments[cancelled_token_id]["status"] = "CANCELLED"
+    assert client.post(
+        f"/api/tokens/{cancelled_token_id}/verify",
+        headers=staff_headers,
+        json={
+            "appointment_code": cancelled_booking.json()["appointment"]["appointment_code"]
+        },
+    ).status_code == 409
+
+
+def test_data_structure_playground_restores_saved_snapshot_after_runtime_cache_loss(
+    isolated_api: tuple[Any, Any, dict[str, str]],
+) -> None:
+    client, api, admin_headers = isolated_api
+    reset = client.post("/api/ds/playground/reset", headers=admin_headers)
+    assert reset.status_code == 200
+    operations = (
+        ("/api/ds/playground/array", {"operation": "insert", "value": "persisted array"}),
+        ("/api/ds/playground/linked-list", {"operation": "insert_end", "value": "persisted list"}),
+        ("/api/ds/playground/priority-queue", {"operation": "enqueue", "value": "persisted queue", "priority": 3}),
+        ("/api/ds/playground/bst", {"operation": "insert", "key": "persisted-key", "value": "persisted tree"}),
+    )
+    for path, payload in operations:
+        assert client.post(path, headers=admin_headers, json=payload).status_code == 200
+
+    staff_login = client.post(
+        "/api/auth/login",
+        json={"email": "staff@queueless.ai", "password": "staff123"},
+    )
+    assert staff_login.status_code == 200
+    staff_headers = {
+        "Authorization": f"Bearer {staff_login.json()['access_token']}"
+    }
+
+    previous_runtime = api.runtime
+    try:
+        api.runtime = api.QueueLessState()
+        restored = client.get("/api/ds/playground", headers=admin_headers)
+        assert restored.status_code == 200
+        snapshot = restored.json()
+        assert snapshot["array"]["elements"][0]["value"] == "persisted array"
+        assert snapshot["linked_list"][0]["value"] == "persisted list"
+        assert snapshot["priority_queue"][0]["value"] == "persisted queue"
+        assert snapshot["bst"]["inorder"][0]["value"] == "persisted tree"
+        staff_snapshot = client.get("/api/ds/playground", headers=staff_headers)
+        assert staff_snapshot.status_code == 200
+        assert staff_snapshot.json()["array"]["elements"] == []
+    finally:
+        api.runtime = previous_runtime
 
 
 def test_service_and_counter_names_are_unique(
