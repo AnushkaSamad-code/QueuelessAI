@@ -1,0 +1,3 @@
+[submodule "queueless-ai"]
+	path = queueless-ai
+	url = https://github.com/AnushkaSamad-code/QueuelessAI.git
