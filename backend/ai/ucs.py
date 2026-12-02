@@ -22,7 +22,6 @@ def uniform_cost_search(
     best_cost: dict[str, float] = {start_state: 0.0}
     parent: dict[str, str | None] = {start_state: None}
     nodes_expanded = 0
-    expanded_nodes: list[str] = []
     trace_steps: list[dict[str, object]] = []
     heuristic_values: dict[str, float] = {start_state: 0.0}
 
@@ -31,7 +30,6 @@ def uniform_cost_search(
         if cost != best_cost.get(node):
             continue
         nodes_expanded += 1
-        expanded_nodes.append(node)
         if node == goal_state:
             path: list[str] = []
             current: str | None = node
@@ -39,24 +37,13 @@ def uniform_cost_search(
                 path.append(current)
                 current = parent[current]
             path.reverse()
-            frontier_nodes, frontier_costs = _frontier_snapshot(
-                frontier,
-                best_cost,
-                heuristic_values,
-            )
             trace_steps.append(
                 {
                     "step": len(trace_steps),
                     "current_node": node,
-                    "frontier": frontier_nodes,
-                    "visited": list(expanded_nodes),
+                    "frontier": [item[2] for item in frontier],
+                    "visited": list(best_cost),
                     "action": "goal_test",
-                    "g_cost": cost,
-                    "h_cost": 0.0,
-                    "f_cost": cost,
-                    "frontier_costs": frontier_costs,
-                    "node_costs": _node_costs(best_cost, heuristic_values),
-                    "traversed_edges": [],
                 }
             )
             return {
@@ -67,36 +54,23 @@ def uniform_cost_search(
                 "heuristic_values": heuristic_values,
                 "trace_steps": trace_steps,
             }
-        traversed_edges: list[dict[str, str]] = []
         for edge in _neighbors(graph, node):
             if edge.cost < 0:
                 raise ValueError("negative edge cost")
             new_cost = cost + edge.cost
             if new_cost < best_cost.get(edge.target, float("inf")):
-                traversed_edges.append({"source": node, "target": edge.target})
                 best_cost[edge.target] = new_cost
                 parent[edge.target] = node
                 heuristic_values[edge.target] = 0.0
                 _push(frontier, (new_cost, insertion_order, edge.target))
                 insertion_order += 1
-        frontier_nodes, frontier_costs = _frontier_snapshot(
-            frontier,
-            best_cost,
-            heuristic_values,
-        )
         trace_steps.append(
             {
                 "step": len(trace_steps),
                 "current_node": node,
-                "frontier": frontier_nodes,
-                "visited": list(expanded_nodes),
+                "frontier": [item[2] for item in frontier],
+                "visited": list(best_cost),
                 "action": "expand_neighbors",
-                "g_cost": cost,
-                "h_cost": 0.0,
-                "f_cost": cost,
-                "frontier_costs": frontier_costs,
-                "node_costs": _node_costs(best_cost, heuristic_values),
-                "traversed_edges": traversed_edges,
             }
         )
     return {
@@ -148,44 +122,3 @@ def _pop_min(heap: list[tuple[float, int, str]]) -> tuple[float, int, str]:
             heap[index], heap[smallest] = heap[smallest], heap[index]
             index = smallest
     return minimum
-
-
-def _frontier_snapshot(
-    frontier: list[tuple[float, int, str]],
-    best_cost: Mapping[str, float],
-    heuristic_values: Mapping[str, float],
-) -> tuple[list[str], list[dict[str, float | str]]]:
-    pending = list(frontier)
-    frontier_nodes: list[str] = []
-    frontier_costs: list[dict[str, float | str]] = []
-    recorded: set[str] = set()
-    while pending:
-        cost, _, node = _pop_min(pending)
-        if cost != best_cost.get(node) or node in recorded:
-            continue
-        recorded.add(node)
-        heuristic = heuristic_values[node]
-        frontier_nodes.append(node)
-        frontier_costs.append(
-            {
-                "node": node,
-                "g_cost": cost,
-                "h_cost": heuristic,
-                "f_cost": cost + heuristic,
-            }
-        )
-    return frontier_nodes, frontier_costs
-
-
-def _node_costs(
-    best_cost: Mapping[str, float],
-    heuristic_values: Mapping[str, float],
-) -> dict[str, dict[str, float]]:
-    return {
-        node: {
-            "g_cost": cost,
-            "h_cost": heuristic_values[node],
-            "f_cost": cost + heuristic_values[node],
-        }
-        for node, cost in best_cost.items()
-    }

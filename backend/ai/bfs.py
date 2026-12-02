@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import TypedDict
 
 try:
@@ -18,12 +18,6 @@ class BFSTraceStep(TypedDict):
     frontier: list[str]
     visited: list[str]
     action: str
-    g_cost: float
-    h_cost: float
-    f_cost: float
-    frontier_costs: list[dict[str, float | str]]
-    node_costs: dict[str, dict[str, float]]
-    traversed_edges: list[dict[str, str]]
 
 
 class BFSResult(TypedDict):
@@ -46,7 +40,6 @@ def breadth_first_search(
     discovered: set[str] = {start_state}
     parent: dict[str, str | None] = {start_state: None}
     parent_edge: dict[str, GraphEdge] = {}
-    path_cost: dict[str, float] = {start_state: 0.0}
     visited: list[str] = []
     trace: list[BFSTraceStep] = []
     nodes_expanded = 0
@@ -63,12 +56,6 @@ def breadth_first_search(
                     "frontier": list(frontier),
                     "visited": list(visited),
                     "action": "goal_test",
-                    "g_cost": path_cost[current],
-                    "h_cost": 0.0,
-                    "f_cost": path_cost[current],
-                    "frontier_costs": _frontier_costs(frontier, path_cost),
-                    "node_costs": _node_costs(path_cost),
-                    "traversed_edges": [],
                 }
             )
             path = _reconstruct(parent, goal_state)
@@ -80,15 +67,12 @@ def breadth_first_search(
                 "nodes_expanded": nodes_expanded,
                 "trace_steps": trace,
             }
-        traversed_edges: list[dict[str, str]] = []
         for edge in _neighbors(graph, current):
             if edge.target in discovered:
                 continue
-            traversed_edges.append({"source": current, "target": edge.target})
             discovered.add(edge.target)
             parent[edge.target] = current
             parent_edge[edge.target] = edge
-            path_cost[edge.target] = path_cost[current] + edge.cost
             frontier.append(edge.target)
         trace.append(
             {
@@ -97,12 +81,6 @@ def breadth_first_search(
                 "frontier": list(frontier),
                 "visited": list(visited),
                 "action": "expand_neighbors",
-                "g_cost": path_cost[current],
-                "h_cost": 0.0,
-                "f_cost": path_cost[current],
-                "frontier_costs": _frontier_costs(frontier, path_cost),
-                "node_costs": _node_costs(path_cost),
-                "traversed_edges": traversed_edges,
             }
         )
     return {
@@ -128,25 +106,3 @@ def _reconstruct(parent: Mapping[str, str | None], goal: str) -> list[str]:
         current = parent[current]
     path.reverse()
     return path
-
-
-def _frontier_costs(
-    frontier: Iterable[str],
-    path_cost: Mapping[str, float],
-) -> list[dict[str, float | str]]:
-    return [
-        {
-            "node": node,
-            "g_cost": path_cost[node],
-            "h_cost": 0.0,
-            "f_cost": path_cost[node],
-        }
-        for node in frontier
-    ]
-
-
-def _node_costs(path_cost: Mapping[str, float]) -> dict[str, dict[str, float]]:
-    return {
-        node: {"g_cost": cost, "h_cost": 0.0, "f_cost": cost}
-        for node, cost in path_cost.items()
-    }

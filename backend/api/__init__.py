@@ -1,1 +1,1 @@
-"""QueueLess AI FastAPI application package."""
+"""FastAPI backend package for QueueLess AI."""
