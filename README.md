@@ -1,45 +1,182 @@
-# QueueLess AI
+QueueLess AI — Complete Raw Markdown README.md (Select All -> Copy -> Paste into README.md)
+────────────────────────────────────────────────────────────────────────────────
+# QueueLess AI — Smart Diagnostic Lab Queue & Optimal Wing Routing System
 
-**Intelligent Appointment, Queue Management & Service Optimization System**
+**QueueLess AI** is an intelligent, role-based diagnostic laboratory queue management and clinical routing system. Built with **manual from-scratch Data Structures** (`Array`, `Linked List`, `Priority Queue`, `Binary Search Tree`) and **State-Space AI Search Algorithms** (`BFS`, `UCS`, `A*`), it pairs a persistent **FastAPI + SQLite** backend with a responsive, 6-screen **React + Vite + Tailwind CSS** interface.
 
-QueueLess AI is a full-stack patient booking and queue-management system for a simulated diagnostic laboratory. It creates sequential digital tokens, manages waiting and counter lifecycle actions, and demonstrates manual data structures and graph search.
+---
 
-The application has two user-facing panels: a Customer Portal and one Admin Workspace shared by administrators and staff. SQLite persists operational records; API role checks protect staff operations and administrator-only service/counter configuration.
+## Table of Contents
+1. [System Overview & Key Features](#1-system-overview--key-features)
+2. [Role-Based Access & 6-Screen Architecture](#2-role-based-access--6-screen-architecture)
+3. [Manual Data Structures (`backend/ds/`)](#3-manual-data-structures-backendds)
+4. [AI State-Space Search & Dynamic Routing (`backend/ai/`)](#4-ai-state-space-search--dynamic-routing-backendai)
+5. [Project Directory Structure](#5-project-directory-structure)
+6. [Local Setup & Running Instructions](#6-local-setup--running-instructions)
+7. [API Endpoints Reference](#7-api-endpoints-reference)
+8. [Demo Credentials & Workflow Walkthrough](#8-demo-credentials--workflow-walkthrough)
+9. [Team Contributors](#9-team-contributors)
 
-## Key Capabilities
+---
 
-- Public patient booking with optional scheduled time slots, generated appointment codes, and digital tokens
-- Sequential token generation and token status tracking, including estimated wait while waiting
-- Staff-verified appointment arrival and audited staff/admin urgency escalation; public users cannot select priority
-- Counter lifecycle: Call Next, Start Service, Complete Service
-- Manual Array, Linked List, Priority Queue, and BST implementations, with a persistent, per-user playground
-- BFS, UCS, and A* search on a weighted workflow with manual-bench and automated-analyzer alternatives
-- Rule-based counter assignment by projected finish time, using open compatible counters and current/waiting workload; separate from route search
-- Deterministic live queue ordering: URGENT, verified APPOINTMENT, then STANDARD; arrival time and token ID break ties
-- Dashboard and analytics backed by operational data, including waiting-time data-quality counts
-- Operational records, appointment verification/audit data, and DS playground snapshots persist in SQLite
-- One role-aware Admin/Staff Workspace and a separate Customer Portal with shared light/dark theme preference
+## 1. System Overview & Key Features
 
-## System Architecture
+- **Frictionless Patient Entry & Digital Pass:** Patients book diagnostic tests without creating an account, receive an immediate digital queue token (`Q101+`) and appointment code (`APT-xxxx`), and get routed to the optimal lab wing via **A\* Search**.
+- **Fair Priority Scheduling with FIFO Tie-Breaking:** Enforces clinical fairness across `URGENT`, `APPOINTMENT`, and `STANDARD` tiers while preserving strict arrival-time FIFO order within equal priority tiers.
+- **Role-Isolated Wing Consoles:** Lab technicians operate dedicated counter consoles (`Wing A`, `Wing B`, `Wing C`) with strict single-customer locks (`Call Next` -> `Start Service` -> `Complete Service`).
+- **Emergency Wing Closure & Auto-Rerouting:** Closing any wing dynamically blocks its incoming edges (`Infinity`) in the lab routing graph and automatically re-assigns waiting patients to the next optimal open wing.
+- **15-Minute Appointment Grace Window & Same-Day Validity:** Scheduled appointments include a 15-minute arrival grace period before flagging as overdue/no-show, with same-day pass validity tracking.
+- **Interactive Academic & Viva Labs:** Dedicated visualizers for stepping through `BFS`, `UCS`, and `A*` graph expansions (`g(n)`, `h(n)`, `f(n)`) and manipulating live `Array`, `Linked List`, `Min-Heap Priority Queue`, and `BST` structures.
 
-The React and Vite frontend communicates with FastAPI over JSON HTTP endpoints. The API layer validates requests, authenticates users, enforces role permissions, coordinates queue lifecycle and appointment workflows, and serves reports and per-user DS playground operations. The four manual structures support operational state or educational demonstrations. BFS, UCS, and A* search a weighted diagnostic workflow with manual-bench and automated-analyzer alternatives; counter assignment is a separate rule-based workload decision. SQLite stores operational records, appointments, urgency audit entries, and user-isolated playground snapshots.
+---
+
+## 2. Role-Based Access & 6-Screen Architecture
+
+| Role | Login / Access | Accessible Screens & Core Responsibilities |
+| :--- | :--- | :--- |
+| **Patient (Guest)** | No login required (`localStorage` persisted pass) | **1. Landing & Instant Booking (`LandingBooking.jsx`):** Book diagnostic tests (`CBC`, `Lipid Profile`, `Chest X-Ray`, `Thyroid Panel`, `Ultrasound`), view real-time wing load (`Open` / `Busy` / `Closed`), or resume an existing pass by token/phone.<br>**2. Patient Portal (`PatientPortal.jsx`):** Displays digital token, appointment code, A\* optimal wing route, queue position, dynamic wait estimate, and same-day pass validity. |
+| **Receptionist** | `reception@queueless.ai` | **3. Reception & Fair Priority Desk (`ReceptionDesk.jsx`):** Verify scheduled arrivals (`BOOKED` -> `VERIFIED`), register walk-in patients directly into the active queue, manage 15-minute grace window overdue tickets, and escalate medical/senior urgency (`URGENT`). |
+| **Lab Technician** | `tech-a@queueless.ai`<br>`tech-b@queueless.ai`<br>`tech-c@queueless.ai` | **4. Wing & Counter Console (`WingConsole.jsx`):** Role-isolated console showing only the technician's assigned wing (`Wing A — Main Phlebotomy`, `Wing B — Express Lab`, or `Wing C — Report & Radiology`) with `Call Next`, `Start Service`, and `Complete Service` lifecycle controls. |
+| **Admin / Viva Evaluator** | `admin@queueless.ai` | **Operations Overview (`OperationsDashboard.jsx`)** + full access to Screens 3 & 4, plus:<br>**5. AI Search & Multi-Branch Graph Lab (`AiSearchLab.jsx`):** Interactive SVG lab graph with `Play/Pause/Step Forward/Step Back`, live `g(n)/h(n)/f(n)` metrics, side-by-side `BFS` vs `UCS` vs `A*` comparison, and formal problem formulation.<br>**6. DS & Admin Lab (`DsAndAdminLab.jsx`):** 4-tab interactive Data Structures playground (`Array`, `Linked List`, `Priority Queue`, `BST`), emergency wing Open/Close controls, service turnaround settings, and analytics. |
+
+---
+
+## 3. Manual Data Structures (`backend/ds/`)
+
+All core data structures are implemented manually from first principles without relying on built-in high-level queue or tree abstractions:
+
+| Structure | Implementation File | Role in QueueLess AI | Time Complexity |
+| :--- | :--- | :--- | :--- |
+| **`TokenArray`** | `backend/ds/custom_array.py` | Fixed-capacity contiguous storage for daily issued tokens with `O(1)` indexed lookup and manual left/right shifting on deletion/insertion. | Access: `O(1)`<br>Search: `O(n)`<br>Insert/Delete: `O(n)` |
+| **`ServiceLinkedList`** | `backend/ds/linked_list.py` | Per-wing singly linked node chain (`HEAD -> [Q101] -> [Q102] -> NULL`) maintaining ordered waiting lines for each diagnostic counter. | Dequeue Head: `O(1)`<br>Insert Tail: `O(n)`<br>Traverse: `O(n)` |
+| **`SchedulingPriorityQueue`** | `backend/ds/priority_queue.py` | Binary Min-Heap ordering active patients by priority rank (`URGENT = 1` < `APPOINTMENT = 2` < `STANDARD = 3`) with strict **FIFO `arrival_time` tie-breaking**. | Enqueue: `O(log n)`<br>Dequeue Min: `O(log n)`<br>Peek Min: `O(1)` |
+| **`TokenBST`** | `backend/ds/token_bst.py` | Binary Search Tree keyed by numeric token ID (`101, 102, ...`) supporting fast lookup, deletion, and `Inorder`, `Preorder`, and `Postorder` traversals. | Search/Insert: `O(log n)` avg<br>Traversals: `O(n)` |
+
+---
+
+## 4. AI State-Space Search & Dynamic Routing (`backend/ai/`)
+
+### Formal Problem Formulation
+- **Initial State (`s0`):** Patient arrives at `ENTRY` (`Main Lobby`) with a requested diagnostic test.
+- **Goal State (`G`):** Reach `GOAL` (`Service Completed`) after passing through registration/triage, an `OPEN` compatible diagnostic wing, and result release.
+- **Transition Model `T(s, a)`:** Moving across connected lab checkpoints (`ENTRY` -> `MAIN_REC` or `KIOSK` -> `NURSE` -> `WING_A` / `WING_B` / `WING_C` -> `PRINT_DESK` / `PORTAL` -> `GOAL`).
+- **Dynamic Path Cost `g(n)`:** Edge weights update in real time based on live wing queue congestion:
+  `Wing Cost = Base Walk Time + (Queue Length * Avg Service Time)`
+- **Admissible Heuristic `h(n)`:** Remaining minimum estimated minutes to `GOAL` (`h(n) <= h*(n)`, never overestimating true remaining cost).
+
+### Search Algorithms Implemented
+1. **Breadth-First Search (`backend/ai/bfs.py`):** Explores layer-by-layer using a FIFO frontier to find the **minimum-hop path** (ignores queue wait weights).
+2. **Uniform Cost Search (`backend/ai/ucs.py`):** Expands lowest cumulative path cost `g(n)` first to guarantee the **minimum-time weighted path**.
+3. **A\* Search (`backend/ai/astar.py`):** Minimizes evaluation function `f(n) = g(n) + h(n)`, finding the **same optimal minimum-time route as UCS while expanding fewer nodes**.
+
+---
+
+## 5. Project Directory Structure
 
 ```text
-Customer Portal / Admin Workspace -> FastAPI routes
-                                  -> role-checked operations and AI/DS APIs
-                                  -> manual data structures / SQLite
+QueuelessAI/
+├── backend/
+│   ├── ai/
+│   │   ├── astar.py                # A* Search with f(n) = g(n) + h(n) & trace logging
+│   │   ├── bfs.py                  # Unweighted Breadth-First Search
+│   │   ├── ucs.py                  # Weighted Uniform Cost Search
+│   │   ├── counter_assignment.py   # Optimal wing selection & emergency re-routing
+│   │   └── graph_model.py          # Multi-branch diagnostic lab graph & dynamic edge weights
+│   ├── api/
+│   │   └── main.py                 # FastAPI REST endpoints & SQLite persistence layer
+│   ├── ds/
+│   │   ├── custom_array.py         # Manual fixed-capacity TokenArray
+│   │   ├── linked_list.py          # Per-wing ServiceLinkedList
+│   │   ├── priority_queue.py       # Min-Heap SchedulingPriorityQueue (Priority + FIFO)
+│   │   └── token_bst.py            # TokenBST with Inorder/Preorder/Postorder traversals
+│   ├── data/
+│   │   └── queueless.db            # Auto-generated SQLite database (gitignored)
+│   └── requirements.txt            # Python backend dependencies
+├── frontend/
+│   ├── src/
+│   │   ├── api/
+│   │   │   └── client.js           # FastAPI HTTP client wrapper
+│   │   ├── components/
+│   │   │   ├── LandingBooking.jsx      # Screen 1: Guest booking & live wing status
+│   │   │   ├── PatientPortal.jsx       # Screen 2: Digital ticket & A* route pass
+│   │   │   ├── ReceptionDesk.jsx       # Screen 3: Arrival verification, walk-ins & priority queue
+│   │   │   ├── WingConsole.jsx         # Screen 4: Role-isolated counter operations
+│   │   │   ├── AiSearchLab.jsx         # Screen 5: Interactive SVG graph & trace visualizer
+│   │   │   ├── DsAndAdminLab.jsx       # Screen 6: 4-tab DS playground & admin wing controls
+│   │   │   ├── OperationsDashboard.jsx # Admin executive KPI & quick-access overview
+│   │   │   ├── Sidebar.jsx             # Collapsible desktop sidebar & slide-in mobile drawer
+│   │   │   └── StaffLoginModal.jsx     # Role-based staff authentication modal
+│   │   ├── data/
+│   │   │   └── mockLabState.js     # Diagnostic service definitions & wing metadata
+│   │   ├── hooks/
+│   │   │   └── useBodyScrollLock.js    # Smart modal/drawer background scroll lock
+│   │   ├── utils/
+│   │   │   └── labSearchEngine.js  # Client-side graph & trace helper utilities
+│   │   ├── App.jsx                 # Root state orchestration & persistent sessions
+│   │   └── index.css               # Tailwind CSS & Deep Navy / Lavender design tokens
+│   ├── index.html
+│   └── package.json
+└── README.md
 ```
 
-## Technology Stack
+---
 
-| Component | Technology |
-|---|---|
-| Application language | Python 3.11+ |
-| Backend framework | FastAPI |
-| Database | SQLite |
-| Frontend library | React |
-| Frontend build tool | Vite |
-| Styling | Tailwind CSS |
+## 6. Local Setup & Running Instructions
+
+### Prerequisites
+- **Python 3.10+**
+- **Node.js 18+** and **npm**
+
+### Step 1: Start the FastAPI + SQLite Backend (Terminal 1)
+From the repository root (`QueuelessAI/`):
+```bash
+cd backend
+pip install -r backend/requirements.txt
+.venv\Scripts\python.exe -m uvicorn api.main:app --app-dir backend --reload --host 127.0.0.1 --port 8000
+```
+- Backend Health Check: `http://localhost:8000/api/health`
+- Interactive API Docs (Swagger UI): `http://localhost:8000/docs`
+
+### Step 2: Start the React + Vite Frontend (Terminal 2)
+```bash
+cd frontend
+npm install
+npm run dev
+```
+- Open **`http://localhost:5173`** in your browser.
+- *Note:* Staff login requires the FastAPI server (`port 8000`) to be running so all mutations persist cleanly in SQLite (`backend/data/queueless.db`).
+
+---
+
+## 7. API Endpoints Reference
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/api/health` | Verifies FastAPI server and SQLite database connectivity |
+| `GET` | `/api/state` | Fetches full synchronized state (tickets, wings, services, queues) |
+| `POST` | `/api/bookings` | Creates a new patient booking/walk-in token & computes A\* wing route |
+| `POST` | `/api/tokens/{token_id}/verify` | Transitions `BOOKED` -> `VERIFIED` and enqueues into active priority queue |
+| `POST` | `/api/tokens/{token_id}/escalate` | Promotes a patient token to `URGENT` priority |
+| `POST` | `/api/tokens/{token_id}/expire` | Marks an overdue no-show booking as `EXPIRED` |
+| `POST` | `/api/wings/{wing_id}/action` | Executes counter lifecycle actions (`call_next`, `start_service`, `complete_service`) |
+| `POST` | `/api/wings/{wing_id}/toggle` | Opens or closes a wing and auto-reroutes waiting patients to the next optimal wing |
+| `GET` | `/api/ai/search` | Runs `BFS`, `UCS`, or `A*` on the live lab graph and returns step-by-step execution trace |
+| `POST` | `/api/ds/{structure}/op` | Executes interactive operations on `array`, `linked_list`, `priority_queue`, or `bst` |
+
+---
+
+## 8. Demo Credentials & Workflow Walkthrough
+
+Click **Staff Portal** in the top-right header of the landing page to test role-specific workflows:
+
+1. **Patient Flow:** Submit the booking form on the landing page -> auto-opens the **Patient Portal** with your digital token and A\* optimal route.
+2. **Receptionist (`reception@queueless.ai`):** Verify `BOOKED` arrivals, register walk-in patients, or escalate an active token to `URGENT`.
+3. **Lab Technician (`tech-a@queueless.ai`, `tech-b@queueless.ai`, `tech-c@queueless.ai`):** Open your dedicated wing console and run `Call Next` -> `Start Service` -> `Complete Service`.
+4. **Admin / Viva Evaluator (`admin@queueless.ai`):**
+   - Open **AI Search Lab** to compare `BFS` (fewer hops) vs `UCS` / `A*` (minimum total minutes) on the live graph.
+   - Open **DS & Admin Lab** to manipulate the 4 manual Data Structures or close a wing to observe automatic patient re-routing.
+
+---
 
 ## Team Division
 
@@ -49,125 +186,3 @@ Customer Portal / Admin Workspace -> FastAPI routes
 | Ubaid Raza | CSC-25F-013 | DS & Search Lead; Artificial Intelligence (50%), Data Structures (50%); backend development |
 | Laiba Khan | CSC-25F-024 | Project Content & Sample Data Collection (small task); no coding, backend, or AI algorithm ownership |
 | Danyal Hassan | CSC-25F-032 | Testing & Project Support (supporting); screenshots, testing checklist, assigned-feature testing, feedback, and GitHub contribution maintenance |
-
-### Detailed Ownership
-
-- **Anushka Samad:** AI ownership covers problem formulation, state-space representation, initial state/goal state/actions, graph creation, dictionary creation, BFS, graph visualization, and AI documentation. Data Structures ownership covers array implementation, array operations, and array integration with QueueLess. Anushka also makes UI/UX decisions and coordinates the project overall.
-- **Ubaid Raza:** AI ownership covers Uniform Cost Search (UCS), $A^*$, path-cost calculation, heuristic function, and search-algorithm integration. Data Structures ownership covers linked lists, priority queues, BSTs, insertion/deletion/search/traversal operations, and data-structures integration. Ubaid also owns backend development.
-- **Laiba Khan:** Laiba prepares a list of 5–10 diagnostic laboratory services, collects estimated service durations, and suggests 3 service-counter names. This is a small content and sample-data task with no coding, backend, or AI-algorithm responsibility.
-- **Danyal Hassan:** Danyal collects application screenshots, prepares a basic testing checklist, tests assigned features, reports feedback, and maintains GitHub contributions for completed work.
-
-### Git and Co-Authoring Workflow
-
-Each member records only work actually completed under their own GitHub contribution. When Anushka or Ubaid materially assists with documentation or testing, the contributor creating the commit records that assistance with the required trailer:
-
-```text
-Co-authored-by: <assisting contributor name> <verified GitHub noreply address>
-```
-
-Commit history must not claim work that was not performed. Co-author trailers are used for actual assistance, including documentation or testing support.
-
-## Directory Map
-
-```text
-queueless-ai/
-├── README.md
-├── backend/
-│   ├── ai/       # BFS, UCS, A*, graph model, separate counter assignment
-│   ├── api/      # FastAPI routes, authentication, persistence
-│   ├── data/     # SQLite database and diagnostic seed data
-│   ├── ds/       # Four manual structures and isolated DS playground
-│   └── tests/    # Algorithm, API, lifecycle, DS, and analytics tests
-├── frontend/
-│   └── src/      # Shared Admin Workspace, Customer Portal, graph visualizer
-└── docs/         # Proposal, requirements, design, testing, manual, and report
-```
-
-## Local Setup
-
-### Prerequisites
-
-- Python 3.11 or newer
-- Node.js 20 or newer
-- npm
-
-### Backend
-
-```powershell
-cd backend
-python -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-uvicorn api.main:app --reload --host 127.0.0.1 --port 8000
-```
-
-The API documentation is available at `http://127.0.0.1:8000/docs`.
-
-### Frontend
-
-```powershell
-cd frontend
-# Optional: copy .env.example to .env.local to override the API URL
-npm install
-npm run dev
-```
-
-The Vite development server normally serves the interface at `http://127.0.0.1:5173`.
-The frontend connects to `http://localhost:8000` by default; set `VITE_API_URL` in
-`frontend/.env.local` when the FastAPI server is hosted elsewhere.
-
-### Database
-
-Version 1.0 uses SQLite in `backend/data/queueless.db`. Schema initialization must create tables, constraints, and indexes before the API accepts requests. Backups should copy the database file while the service is stopped.
-
-### Demo accounts and workspaces
-
-The customer portal is available to guests and signed-in customers. Staff and Admin
-accounts share the Admin Workspace. Both roles can use permitted operations and
-academic features; service and counter configuration writes require the Admin role.
-Development demo logins are provided by the sign-in screen and seed configuration;
-do not reuse them outside a local demonstration.
-
-The AI Search page treats laboratory service-route search as Problem A. Its
-manual-bench and automated-analyzer branch costs are explicit instructional
-estimates, not measured service data or live equipment availability. BFS selects
-the route with fewer transitions; UCS and A* select the lower estimated duration.
-Counter assignment is a separate, rule-based policy: choose an open counter that
-supports the service with the lowest estimated workload from its current and
-waiting tokens plus the new service estimate, breaking ties by workload and
-counter ID. It is not a globally optimal or learned scheduler. Counters cannot
-be closed or made incompatible with their current or waiting tokens.
-
-Public bookings always enter at STANDARD priority; customers cannot select a
-priority. A scheduled booking receives a generated appointment code and remains
-BOOKED until staff verifies the code against its token. Verified appointments
-receive APPOINTMENT priority. Only Staff or Admin can escalate a waiting token
-to URGENT, and each escalation requires a reason and is audited. The application
-does not make clinical judgments or verify appointments against an external
-booking provider.
-
-The DS playground is saved per authenticated staff/admin user as validated JSON
-snapshots reconstructed into the four manual structures after backend restart.
-`Reset Playground` clears only that user's scratch structures. `Reset to Live
-Queue` loads a separate read-only view and does not overwrite the saved snapshot.
-
-## Documentation Index
-
-Documents 01–10 contain the original proposal, requirements, design specifications,
-and test plan; they are not a claim that every specified future capability exists in
-the current application. This README, the [User Manual](docs/11_User_Manual.md), and
-the [Final Project Report](docs/12_Final_Project_Report.md) describe the verified
-implementation and its current limitations.
-
-1. [Project Proposal](docs/01_Project_Proposal.md)
-2. [Software Requirements Specification](docs/02_SRS_Requirements.md)
-3. [Problem Formulation and State Space](docs/03_Problem_Formulation_State_Space.md)
-4. [Graph and Dictionary Specification](docs/04_Graph_and_Dictionary_Spec.md)
-5. [AI Algorithms Documentation](docs/05_AI_Algorithms_Documentation.md)
-6. [Data Structures Design and Implementation](docs/06_Data_Structures_Design_and_Impl.md)
-7. [System Architecture and Components](docs/07_System_Architecture_and_Components.md)
-8. [UML, Use Case, Class, Flow, and Call Flow](docs/08_UML_UseCase_Class_Flow_CallFlow.md)
-9. [ER Diagram and Database Schema](docs/09_ER_Diagram_and_DB_Schema.md)
-10. [Testing Report and QA](docs/10_Testing_Report_and_QA.md)
-11. [User Manual](docs/11_User_Manual.md)
-12. [Final Project Report](docs/12_Final_Project_Report.md)
