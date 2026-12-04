@@ -252,6 +252,25 @@ def init_db() -> None:
         if "valid_until" not in cols:
             conn.execute("ALTER TABLE tickets ADD COLUMN valid_until TEXT")
 
+        # Recreate services table if an incompatible legacy schema exists
+        service_cols = [
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(services)").fetchall()
+        ]
+        if "id" not in service_cols:
+            conn.execute("DROP TABLE services")
+            conn.execute(
+                """
+                CREATE TABLE services (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    wing_id TEXT NOT NULL,
+                    avg_minutes INTEGER NOT NULL,
+                    prep_note TEXT NOT NULL
+                )
+                """
+            )
+
         if conn.execute("SELECT COUNT(*) FROM wings").fetchone()[0] == 0:
             conn.executemany(
                 "INSERT INTO wings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
